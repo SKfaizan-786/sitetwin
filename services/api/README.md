@@ -1,4 +1,6 @@
-# SiteTwin database setup
+# SiteTwin API
+
+## Database setup
 
 From the repository root, copy `.env.example` to `.env` and set a local `POSTGRES_PASSWORD`. Leave `DATABASE_URL` blank to use the `POSTGRES_*` settings, or set it explicitly for an existing PostgreSQL database. The migration role must be able to enable `vector` if the extension is absent.
 
@@ -13,3 +15,59 @@ uv run pytest services/api/tests
 The seed inserts seven demo zones and four synthetic technicians while preserving existing zone and roster state. Ingestion treats `--root` as the full active corpus. Each anchored procedure produces one deterministic chunk. Bump the SOP version when procedures change and preserve existing citation IDs and anchors. Replaced versions remain addressable by their original chunk IDs. The initial migration leaves the shared `vector` extension installed on downgrade.
 
 `EMBEDDING_PROVIDER=auto` uses the single configured key among `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, and `OPENAI_API_KEY`. With multiple keys, explicitly choose `gemini`, `openrouter`, or `openai`. Set `EMBEDDING_MODEL` to override the provider default with a model that supports 1,536 dimensions. Without keys, `auto` uses deterministic token hashing. Set `EMBEDDING_PROVIDER=local` to force offline mode. Provider errors abort the import transaction. After a provider or model change, rerun ingestion before starting retrieval and use the same embedding configuration for queries. [Gemini embeddings](https://ai.google.dev/api/embeddings) · [OpenRouter embeddings](https://openrouter.ai/docs/api/api-reference/embeddings/create-embeddings) · [OpenAI embeddings](https://platform.openai.com/docs/api-reference/embeddings/create)
+
+## Run the API and worker
+
+Set independent random values for `MCP_AUTH_TOKEN`, `SESSION_SECRET`, and the bearer tokens used in `API_AUTH_TOKENS`. Both services use the same database and MCP token. Configure `API_AUTH_TOKENS` as a JSON object in `.env`. Each key is a private bearer token and each value contains a role and a stable, opaque subject. A technician's subject must be their seeded `technicians.id`.
+
+```dotenv
+API_AUTH_TOKENS='{"<reporter-token>":{"role":"resident","subject":"resident-demo"},"<manager-token>":{"role":"manager","subject":"manager-demo"},"<scheduler-token>":{"role":"internal","subject":"scheduler-demo"}}'
+```
+
+Set `TRIAGE_PROVIDER` to `gemini`, `openrouter`, or `openai` and provide the corresponding API key. With `auto`, the API uses the first configured provider in that order. The Gemini default is `gemini-3.5-flash-lite`. Set `TRIAGE_MODEL` to a multimodal model that supports structured tool output on the chosen provider. Use `EMBEDDING_PROVIDER=local` for deterministic retrieval when conserving provider credits, and seed with the same embedding setting. The integration suite supplies a PydanticAI `FunctionModel` and local embeddings. A server without a configured model can still accept and surface direct reports of immediate danger and route other usable reports for review. [Gemini model pricing](https://ai.google.dev/gemini-api/docs/pricing.md) · [PydanticAI multimodal input](https://pydantic.dev/docs/ai/core-concepts/input/)
+
+Start the services in separate terminals.
+
+```sh
+uv run sitetwin-mcp --transport streamable-http
+uv run sitetwin-api serve
+```
+
+Open `http://127.0.0.1:8000/docs` for the interactive API reference. `WEB_ORIGIN` accepts a comma-separated list of frontend origins. The default report limit is ten authenticated submissions per client IP in 60 seconds, enforced per API process. Configure it with `REPORTS_PER_IP` and `REPORT_RATE_WINDOW_SECONDS`. Behind a reverse proxy, list the trusted proxy IPs in `API_FORWARDED_ALLOW_IPS`.
+
+The API worker sweeps for due P1s every `SLA_POLL_SECONDS` and resumes interrupted triage or assignment. For a one-shot run from cron or GitHub Actions, use `uv run sitetwin-api sla-sweep` in an environment with database and MCP connectivity. It prints JSON counts and exits nonzero if a tool call failed. `SLA_POLL_SECONDS=0` disables the in-process jobs. With jobs enabled, expired normalized photos are removed from the private `UPLOAD_DIR` after `PHOTO_RETENTION_SECONDS`. Keep that directory outside the web server's public roots and share it among API replicas that recover one another's reports.
+
+## Endpoints
+
+| Method and path | Authentication | Behavior |
+| --- | --- | --- |
+| `GET /health` | Public | Checks database and authenticated MCP connectivity. Returns 503 when either is unavailable. |
+| `POST /api/v1/reports` | Resident, guard, or manager | Accepts new reports and retakes. Returns the stored status, decision branch, and whether zone confirmation is needed. A durable report still processing returns 202. |
+| `GET /api/v1/twin/zones` | Manager | Lists zones with projection state, active incidents, UTC deadlines, and the server clock. |
+| `GET /api/v1/twin/stream` | Manager | Streams a current snapshot and subsequent order, zone, and escalation changes. |
+| `GET /api/v1/work-orders` | Manager or technician | Lists manager-visible reports and work orders or the technician's assigned orders. Supports `limit` and `offset`. |
+| `POST /api/v1/work-orders/{id}/acknowledge` | Manager or assigned technician | Records the first acknowledgment transactionally with the same lock order as the escalation tool. |
+| `GET /api/v1/incidents/{incident_id}/traces` | Manager | Lists ordered assessment summaries, retrieval receipts, policy decisions, and MCP tool outcomes. |
+| `POST /api/v1/sla/sweep` | Internal | Runs the same due-P1 sweep and zone reconciliation as the CLI. |
+
+### Submit reports
+
+Send `Authorization: Bearer <token>`. Generate a fresh `incident_id` (UUID) and provide the exact `building_code`, `floor_code`, and `zone_code`. Replay with the same reporter and fields to retrieve current status. For a requested retake, reuse the incident ID and zone and supply a new `submission_id` (UUID). Conflicting changes to a received submission return 409.
+
+In JSON, `photo` contains plain base64 of JPEG, PNG, or WebP bytes. In multipart, use the same field names with `photo` as a file part and encode nested `gps` and `acoustic_profile` as JSON strings. The photo limit is 5 MiB. Missing or unusable photos can still accompany an immediate-danger report. `immediate_danger` accepts `smoke_at_motor`, `smoke_at_air_handler`, `flooding_near_electrical`, or `falling_material`.
+
+Omit `acoustic_profile` or `gps` when permission is declined. The acoustic profile contains `duration_seconds`, `rms_dbfs`, `dominant_frequency_hz`, `spectral_centroid_hz`, and `clipping_ratio`. GPS takes `lat` and `lng`. Set `SITE_LATITUDE`, `SITE_LONGITUDE`, and optionally `SITE_RADIUS_METERS` to compare GPS against the site. On mismatch, the submitter can confirm the indoor tag with `zone_confirmed=true` before submitting. Only the corroboration result is stored. The API strips photo metadata before retention and model calls.
+
+### Subscribe to changes
+
+Use a streaming `fetch` with the manager's Bearer header. The first SSE event is `snapshot` with `server_time`, `zones`, and `work_orders`. Apply `work_order` and `zone` updates by ID and use `escalation` for escalation alerts. Reconnect with the same header and replace the local state with the new snapshot. The browser can compute countdowns from `ack_due_at` and the initial server clock. Keep buffering disabled for this endpoint at reverse proxies.
+
+## Verify
+
+```sh
+uv run pytest
+uv run ruff check .
+uv run ruff format --check services packages
+```
+
+The intake suite drives both HTTP services over loopback and streams real SSE frames. It defaults to disposable SQLite data. To run it and the MCP PostgreSQL tests on pgvector, first migrate and seed a disposable database with local embeddings and set `SITETWIN_TEST_POSTGRES_URL` to its asyncpg URL.

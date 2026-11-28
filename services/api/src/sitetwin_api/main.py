@@ -1,0 +1,268 @@
+import asyncio
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import Depends, FastAPI, Query, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel
+from pydantic_ai.models import Model
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from sitetwin_api.assessment import build_agent, configured_model
+from sitetwin_api.auth import ReportRateLimiter, allow
+from sitetwin_api.intake import JSONReport, PhotoStore, parse_report, prepare
+from sitetwin_api.mcp_client import FacilityClient, ToolFailure
+from sitetwin_api.pipeline import Pipeline
+from sitetwin_api.repository import MissingRecord, Repository, StateConflict
+from sitetwin_api.settings import Principal, Settings
+from sitetwin_api.views import OrderView, ReadViews, ReportView, TraceView, ZoneList
+from sitetwin_api.worker import SweepResult, periodic, recover, sweep
+from sitetwin_facility_db.database import database_engine
+
+logger = logging.getLogger(__name__)
+Reporter = Annotated[Principal, Depends(allow("resident", "guard", "manager"))]
+Manager = Annotated[Principal, Depends(allow("manager"))]
+OrderUser = Annotated[Principal, Depends(allow("manager", "technician"))]
+Internal = Annotated[Principal, Depends(allow("internal"))]
+
+
+class Health(BaseModel):
+    database: bool
+    mcp: bool
+
+
+def build_pipeline(
+    settings: Settings,
+    engine: AsyncEngine,
+    mcp: FacilityClient,
+    model: Model | None = None,
+) -> Pipeline:
+    photos = PhotoStore(settings.upload_dir, settings.photo_retention_seconds)
+    repo = Repository(engine, photos)
+    return Pipeline(repo, mcp, build_agent(model) if model is not None else None)
+
+
+def create_app(
+    settings: Settings | None = None,
+    *,
+    engine: AsyncEngine | None = None,
+    model: Model | None = None,
+    mcp: FacilityClient | None = None,
+) -> FastAPI:
+    settings = settings or Settings.from_env()
+    owns_engine = engine is None
+    engine = engine if engine is not None else database_engine()
+    model = model if model is not None else configured_model()
+    pipeline = build_pipeline(settings, engine, mcp or FacilityClient(settings), model)
+    views = ReadViews(pipeline.repo)
+    rate_limit = ReportRateLimiter(
+        settings.reports_per_ip, settings.report_rate_window_seconds
+    )
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        tasks = []
+        if settings.sla_poll_seconds:
+            tasks = [
+                asyncio.create_task(
+                    periodic(lambda: sweep(pipeline), settings.sla_poll_seconds)
+                ),
+                asyncio.create_task(
+                    periodic(lambda: recover(pipeline), settings.sla_poll_seconds)
+                ),
+            ]
+        try:
+            yield
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            if owns_engine:
+                await engine.dispose()
+
+    app = FastAPI(title="SiteTwin API", version="1.0.0", lifespan=lifespan)
+    app.state.settings = settings
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.web_origins,
+        allow_methods=["GET", "POST"],
+        allow_headers=["Authorization", "Content-Type"],
+        expose_headers=["Retry-After"],
+    )
+
+    @app.exception_handler(MissingRecord)
+    async def missing_record(request: Request, error: MissingRecord) -> JSONResponse:
+        return JSONResponse({"detail": "Zone or incident not found"}, status_code=404)
+
+    @app.exception_handler(StateConflict)
+    async def state_conflict(request: Request, error: StateConflict) -> JSONResponse:
+        return JSONResponse(
+            {"detail": "Submission or order state conflicts"}, status_code=409
+        )
+
+    @app.exception_handler(SQLAlchemyError)
+    async def database_failure(
+        request: Request, error: SQLAlchemyError
+    ) -> JSONResponse:
+        logger.warning("Database request failed (%s)", type(error).__name__)
+        return JSONResponse(
+            {"detail": "Database temporarily unavailable"}, status_code=503
+        )
+
+    @app.get("/health", responses={503: {"model": Health}})
+    async def health(response: Response) -> Health:
+        """Check PostgreSQL and authenticated MCP reachability."""
+
+        async def database_ready() -> bool:
+            try:
+                async with asyncio.timeout(3):
+                    await pipeline.repo.ping()
+                return True
+            except (SQLAlchemyError, OSError, TimeoutError):
+                return False
+
+        db_ok, mcp_ok = await asyncio.gather(database_ready(), pipeline.mcp.ping())
+        if not (db_ok and mcp_ok):
+            response.status_code = 503
+        return Health(database=db_ok, mcp=mcp_ok)
+
+    @app.post(
+        "/api/v1/reports",
+        tags=["Reports"],
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {
+                    "application/json": {
+                        "schema": {"$ref": "#/components/schemas/JSONReport"}
+                    },
+                    "multipart/form-data": {
+                        "schema": {"$ref": "#/components/schemas/MultipartReport"}
+                    },
+                },
+            }
+        },
+        responses={
+            202: {"model": ReportView, "description": "Accepted and processing"},
+            401: {"description": "Authentication required"},
+            404: {"description": "Unknown zone or incident"},
+            409: {"description": "Conflicting replay or invalid retake state"},
+            413: {"description": "Report or photo too large"},
+            415: {"description": "Unsupported content type"},
+            422: {"description": "Invalid report payload"},
+            429: {"description": "Per-IP intake rate exceeded"},
+        },
+    )
+    async def report(
+        request: Request, response: Response, principal: Reporter
+    ) -> ReportView:
+        """Submit a facility incident or retry a capture using a new submission ID."""
+        rate_limit.check(request)
+        fields, photo = await parse_report(request)
+        prepared = await asyncio.to_thread(prepare, fields, photo, settings)
+        run = await pipeline.repo.register(prepared, principal.subject)
+        if run:
+            try:
+                await pipeline.triage(run, prepared.photo)
+            except ToolFailure:
+                # The durable draft or issued order can be recovered by the worker.
+                logger.warning("Report pipeline paused after an MCP failure")
+        result = await views.report(fields.incident_id)
+        if result.status == "reported":
+            response.status_code = 202
+        return result
+
+    @app.get("/api/v1/twin/zones", tags=["Twin"])
+    async def zones(principal: Manager) -> ZoneList:
+        """Read zone severity, active incidents, and UTC acknowledgement deadlines."""
+        return await views.snapshot(include_orders=False)
+
+    @app.get(
+        "/api/v1/twin/stream",
+        tags=["Twin"],
+        response_class=StreamingResponse,
+        responses={200: {"content": {"text/event-stream": {}}}},
+    )
+    async def stream(principal: Manager) -> StreamingResponse:
+        """Stream a fresh snapshot and persisted zone, order, and escalation changes."""
+        return StreamingResponse(
+            views.stream(settings.sse_poll_seconds),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache, no-transform",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    @app.get("/api/v1/work-orders", tags=["Work orders"])
+    async def orders(
+        principal: OrderUser,
+        limit: Annotated[int, Query(ge=1, le=200)] = 100,
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ) -> list[OrderView]:
+        """List orders and report drafts visible to the authenticated actor."""
+        technician_id = (
+            UUID(principal.subject) if principal.role == "technician" else None
+        )
+        return await views.orders(technician_id, limit, offset)
+
+    @app.post("/api/v1/work-orders/{id}/acknowledge", tags=["Work orders"])
+    async def acknowledge(id: UUID, principal: OrderUser) -> OrderView:
+        """Acknowledge an issued order as its assigned technician or a manager."""
+        order = await pipeline.repo.acknowledge(id, principal)
+        async with pipeline.repo.sessions() as session:
+            return OrderView.from_order(order, await pipeline.repo.now(session))
+
+    @app.get("/api/v1/incidents/{incident_id}/traces", tags=["Incidents"])
+    async def traces(incident_id: UUID, principal: Manager) -> list[TraceView]:
+        """Read the incident's ordered assessment summaries and MCP receipts."""
+        return await views.traces(incident_id)
+
+    @app.post("/api/v1/sla/sweep", tags=["Internal"])
+    async def sla_sweep(principal: Internal, response: Response) -> SweepResult:
+        """Sweep due P1 work orders and reconcile dirty projections."""
+        result = await sweep(pipeline)
+        if result.failures:
+            response.status_code = 503
+        return result
+
+    add_intake_schema(app)
+    return app
+
+
+def add_intake_schema(app: FastAPI) -> None:
+    generate = app.openapi
+
+    def openapi() -> dict:
+        schema = generate()
+        models = schema.setdefault("components", {}).setdefault("schemas", {})
+        if "JSONReport" not in models:
+            report = JSONReport.model_json_schema(
+                ref_template="#/components/schemas/{model}"
+            )
+            models.update(report.pop("$defs"))
+            models["JSONReport"] = report
+            models["MultipartReport"] = {
+                **report,
+                "title": "MultipartReport",
+                "properties": {
+                    **report["properties"],
+                    "photo": {"type": "string", "format": "binary"},
+                    "gps": {
+                        "type": "string",
+                        "description": "JSON object containing lat and lng.",
+                    },
+                    "acoustic_profile": {
+                        "type": "string",
+                        "description": "AcousticProfile as JSON.",
+                    },
+                },
+            }
+        return schema
+
+    app.openapi = openapi
