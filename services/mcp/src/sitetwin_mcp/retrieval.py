@@ -39,7 +39,10 @@ class SopRetrieval:
             if order is None:
                 raise OperationError("NOT_FOUND")
             require_active_run(
-                order, request.run_id, await self.transactions.now(session)
+                order,
+                request.run_id,
+                await self.transactions.now(session),
+                allow_held_p1=True,
             )
             revision = order.evidence_revision
 
@@ -50,7 +53,10 @@ class SopRetrieval:
         async with self.transactions.write() as session:
             _, order = await self.transactions.lock_order(session, request.incident_id)
             require_active_run(
-                order, request.run_id, await self.transactions.now(session)
+                order,
+                request.run_id,
+                await self.transactions.now(session),
+                allow_held_p1=True,
             )
             if order.evidence_revision != revision:
                 raise OperationError("CONFLICT")

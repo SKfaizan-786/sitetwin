@@ -108,11 +108,23 @@ class Transactions:
             return result
 
 
-def require_active_run(order: WorkOrder, run_id: UUID, now: datetime) -> None:
+def require_active_run(
+    order: WorkOrder,
+    run_id: UUID,
+    now: datetime,
+    *,
+    allow_held_p1: bool = False,
+) -> None:
+    eligible_state = (order.issued_at is None and order.status in DRAFT_STATUSES) or (
+        allow_held_p1
+        and order.issued_at is not None
+        and order.status in ("open", "acknowledged")
+        and order.priority == "P1"
+        and not order.dispatch_ready
+    )
     if (
         order.run_id != run_id
-        or order.issued_at is not None
-        or order.status not in DRAFT_STATUSES
+        or not eligible_state
         or order.run_lease_until is None
         or utc(order.run_lease_until) <= now
     ):

@@ -1061,3 +1061,167 @@ async def test_health_rejects_incorrect_mcp_token(live, db):
         response = await client.get("http://testserver/health")
     assert response.status_code == 503
     assert response.json() == {"database": True, "mcp": False}
+
+
+@pytest.mark.parametrize("ack_before_rerun", [False, True])
+async def test_manager_reruns_held_p1_after_sop_outage(live, photo, ack_before_rerun):
+    client, model, sessions, technician_id, _ = live
+    async with sessions.begin() as session:
+        original_models = dict(
+            (await session.execute(select(SopChunk.id, SopChunk.embedding_model)))
+            .tuples()
+            .all()
+        )
+        await session.execute(update(SopChunk).values(embedding_model="unavailable"))
+
+    data = fields()
+    incident_id = data["incident_id"]
+    reporter, manager = auth("resident"), auth("manager")
+    initial = await client.post(
+        REPORTS, json=json_report(data, photo), headers=reporter
+    )
+    assert initial.status_code == 200
+    assert initial.json()["status"] == "open"
+    assert initial.json()["priority"] == "P1"
+    assert initial.json()["branch"] == "manager_review"
+    assert initial.json()["reason"] == "sop_unavailable"
+
+    held_order = (await client.get(ORDERS, headers=manager)).json()[0]
+    assert held_order["id"] == incident_id
+    assert held_order["dispatch_ready"] is False
+    assert held_order["technician_id"] is None
+    assert held_order["issued_at"] is not None
+    assert held_order["ack_due_at"] is not None
+    assert held_order["assessment"]["citations"] == []
+
+    expected_status = "assigned"
+    if ack_before_rerun:
+        ack = await client.post(f"{ORDERS}/{incident_id}/acknowledge", headers=manager)
+        assert ack.status_code == 200
+        assert ack.json()["status"] == "acknowledged"
+        expected_status = "acknowledged"
+
+    review_path = f"/api/v1/incidents/{incident_id}/review"
+    assert (
+        await client.post(
+            review_path,
+            json={"request_id": str(uuid4()), "action": "dismiss"},
+            headers=manager,
+        )
+    ).status_code == 409
+    assert (
+        await client.post(
+            review_path,
+            json={"request_id": str(uuid4()), "action": "rerun"},
+            headers=reporter,
+        )
+    ).status_code == 403
+
+    async with sessions.begin() as session:
+        for chunk_id, embedding_model in original_models.items():
+            await session.execute(
+                update(SopChunk)
+                .where(SopChunk.id == chunk_id)
+                .values(embedding_model=embedding_model)
+            )
+
+    command = {"request_id": str(uuid4()), "action": "rerun"}
+    async with client.stream("GET", STREAM, headers=manager) as stream:
+        lines = stream.aiter_lines()
+        snapshot = await next_event(lines, "snapshot")
+        before = snapshot["work_orders"][0]
+        assert not before["dispatch_ready"] and before["technician_id"] is None
+        replies = await asyncio.gather(
+            *(client.post(review_path, json=command, headers=manager) for _ in range(2))
+        )
+        assert all(reply.status_code == 200 for reply in replies)
+        updated = await next_event(
+            lines,
+            "work_order",
+            matches=lambda row: (
+                row["status"] == expected_status
+                and row["dispatch_ready"] is True
+                and row["technician_id"] == str(technician_id)
+            ),
+        )
+        assert updated["id"] == incident_id
+        assert updated["priority"] == "P1"
+        assert updated["assessment"]["reason"] == "critical_visible"
+        assert len(updated["assessment"]["citations"]) >= 1
+        for key in ("reported_at", "issued_at", "ack_due_at", "acknowledged_at"):
+            assert updated[key] == before[key]
+        zone = await next_event(
+            lines,
+            "zone",
+            matches=lambda row: any(
+                order["id"] == incident_id and order["status"] == expected_status
+                for order in row["active_incidents"]
+            ),
+        )
+        assert zone["view_state"] == "critical"
+
+    model_calls = len(model.calls)
+    replay = await client.post(review_path, json=command, headers=manager)
+    assert replay.status_code == 200
+    assert replay.json()["status"] == expected_status
+    assert replay.json()["branch"] == "work_order"
+    assert replay.json()["reason"] == "critical_visible"
+    assert replay.json()["evidence_revision"] == initial.json()["evidence_revision"]
+    assert len(model.calls) == model_calls
+
+    assert (
+        await client.post(
+            review_path, json=command | {"action": "resolve"}, headers=manager
+        )
+    ).status_code == 409
+    assert (
+        await client.post(
+            review_path,
+            json={"request_id": str(uuid4()), "action": "rerun"},
+            headers=manager,
+        )
+    ).status_code == 409
+
+    traces = await get_traces(client, incident_id)
+    events = [row["event"] for row in traces]
+    assert events.count("tool.create_work_order") == 1
+    assert events.count("tool.assign_technician") == 1
+    assert events.count("manager.review") == 1
+    assert events.count("decision.evaluated") == 2
+    assert events.count("decision.approved") == 2
+    review_trace = next(row for row in traces if row["event"] == "manager.review")
+    assert review_trace["details"]["action"] == "rerun"
+    rerun_events = {
+        row["event"] for row in traces if row["run_id"] == review_trace["run_id"]
+    }
+    assert {
+        "manager.review",
+        "tool.search_facility_sops",
+        "assessment.completed",
+        "decision.evaluated",
+        "decision.approved",
+        "tool.assign_technician",
+        "tool.update_digital_twin",
+    } <= rerun_events
+
+
+async def test_manager_rerun_rejects_held_p1_waiting_solely_on_zone_confirmation(
+    live, photo
+):
+    client, _, _, _, _ = live
+    data = fields() | {"gps": GPS | {"lat": GPS["lat"] + 0.1}}
+    response = await client.post(
+        REPORTS, json=json_report(data, photo), headers=auth("resident")
+    )
+    assert response.status_code == 200
+    assert response.json()["status"] == "open"
+    assert response.json()["reason"] == "zone_confirmation_required"
+    assert response.json()["zone_confirmation_required"]
+
+    review_path = f"/api/v1/incidents/{data['incident_id']}/review"
+    rerun = await client.post(
+        review_path,
+        json={"request_id": str(uuid4()), "action": "rerun"},
+        headers=auth("manager"),
+    )
+    assert rerun.status_code == 409

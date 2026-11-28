@@ -230,7 +230,7 @@ def create_app(
     async def review_incident(
         incident_id: UUID, review: ReviewRequest, response: Response, principal: Manager
     ) -> ReportView:
-        """Rerun or dismiss a review draft, or resolve an issued order."""
+        """Rerun or dismiss a review draft, rerun a held P1 order, or resolve an issued order."""
         run, project_zone = await pipeline.repo.review(
             incident_id, review.request_id, review.action
         )

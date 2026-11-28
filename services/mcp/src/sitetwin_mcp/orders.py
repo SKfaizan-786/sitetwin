@@ -66,6 +66,7 @@ class OrderOperations:
             order.parts = assessment.pop("parts")
             order.assessment = {**(order.assessment or {}), **assessment}
             order.triaged_at = order.issued_at = order.updated_at = now
+            order.run_lease_until = None
             order.ack_due_at = (
                 utc(order.reported_at) + self.ack_targets[decision.priority]
             )

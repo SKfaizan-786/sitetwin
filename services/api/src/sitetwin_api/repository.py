@@ -39,6 +39,24 @@ def utc(value: datetime) -> datetime:
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
+def _is_held_p1(order: WorkOrder) -> bool:
+    return (
+        order.status in ("open", "acknowledged")
+        and order.priority == "P1"
+        and order.issued_at is not None
+        and order.dispatch_ready is False
+    )
+
+
+def _has_sop_grounding(order: WorkOrder, assessment: dict, summary: dict) -> bool:
+    return bool(
+        order.domain
+        and assessment.get("sop_chunk_ids")
+        and summary.get("citations")
+        and summary.get("photo_assessment") == "usable"
+    )
+
+
 @dataclass(frozen=True)
 class Run:
     incident_id: UUID
@@ -46,6 +64,7 @@ class Run:
     revision: int
     zone_label: str
     evidence: Evidence
+    issued: bool = False
 
 
 @dataclass(frozen=True)
@@ -196,12 +215,7 @@ class Repository:
             now = await self.now(session)
             if order.evidence.get("zone_confirmed"):
                 return self.claim_locked(order, zone, now)
-            held_p1 = (
-                order.status in ("open", "acknowledged")
-                and order.priority == "P1"
-                and order.issued_at is not None
-                and order.dispatch_ready is False
-            )
+            held_p1 = _is_held_p1(order)
             if (order.status != "needs_review" and not held_p1) or summary.get(
                 "reason"
             ) != "zone_confirmation_required":
@@ -215,12 +229,7 @@ class Repository:
             if held_p1:
                 # Legacy decisions may report the zone mismatch ahead of missing
                 # grounding. Preserve that hold unless an approved SOP is present.
-                order.dispatch_ready = bool(
-                    order.domain
-                    and assessment.get("sop_chunk_ids")
-                    and summary.get("citations")
-                    and summary.get("photo_assessment") == "usable"
-                )
+                order.dispatch_ready = _has_sop_grounding(order, assessment, summary)
                 reason = (
                     "critical_visible" if order.dispatch_ready else "no_applicable_sop"
                 )
@@ -272,22 +281,38 @@ class Repository:
                 if receipt.details["action"] != action:
                     raise StateConflict
                 return None, False
+            assessment = order.assessment or {}
+            summary = assessment.get("summary", {})
+            held_p1 = _is_held_p1(order)
+            zone_hold_only = bool(
+                order.evidence.get("gps_status") == "mismatch"
+                and not order.evidence.get("zone_confirmed")
+                and _has_sop_grounding(order, assessment, summary)
+            )
             if action == "resolve":
                 if order.issued_at is None or order.status not in ACTIVE_STATUSES:
                     raise StateConflict
-            elif order.status != "needs_review" or order.issued_at is not None:
-                raise StateConflict
+            elif action == "dismiss":
+                if order.status != "needs_review" or order.issued_at is not None:
+                    raise StateConflict
+            else:
+                draft_review = (
+                    order.status == "needs_review" and order.issued_at is None
+                )
+                if not draft_review and (not held_p1 or zone_hold_only):
+                    raise StateConflict
 
             now = await self.now(session)
             previous_status = order.status
             order.updated_at = now
             run = None
             if action == "rerun":
-                order.status = "reported"
-                order.assessment = None
-                order.triaged_at = None
+                if order.status == "needs_review":
+                    order.status = "reported"
+                    order.assessment = None
+                    order.triaged_at = None
                 order.run_lease_until = None
-                run = self.claim_locked(order, zone, now)
+                run = self.claim_locked(order, zone, now, allow_issued=held_p1)
             elif action == "dismiss":
                 order.status = "dismissed"
             else:
@@ -310,10 +335,12 @@ class Repository:
             return run, action == "resolve"
 
     @staticmethod
-    def claim_locked(order: WorkOrder, zone: Zone, now: datetime) -> Run | None:
-        if order.status != "reported" or (
-            order.run_lease_until and utc(order.run_lease_until) > now
-        ):
+    def claim_locked(
+        order: WorkOrder, zone: Zone, now: datetime, *, allow_issued: bool = False
+    ) -> Run | None:
+        if not allow_issued and order.status != "reported":
+            return None
+        if order.run_lease_until and utc(order.run_lease_until) > now:
             return None
         order.run_id = uuid4()
         order.run_lease_until = now + RUN_LEASE
@@ -323,6 +350,7 @@ class Repository:
             order.evidence_revision,
             zone.label,
             Evidence.model_validate(order.evidence),
+            issued=order.issued_at is not None,
         )
 
     async def claim_pending(self, incident_id: UUID) -> Run | None:
@@ -337,10 +365,12 @@ class Repository:
         approval: ApprovedWorkOrderDecision | None,
     ) -> bool:
         async with self.write() as session:
-            _, order = await self.lock_order(session, run.incident_id)
+            zone, order = await self.lock_order(session, run.incident_id)
             now = await self.now(session)
+            held_p1 = run.issued and _is_held_p1(order)
+            draft = not run.issued and order.status == "reported"
             if (
-                order.status != "reported"
+                (not draft and not held_p1)
                 or order.run_id != run.run_id
                 or order.evidence_revision != run.revision
                 or not order.run_lease_until
@@ -348,7 +378,6 @@ class Repository:
             ):
                 return False
             details = summary.model_dump(mode="json")
-            order.assessment = {"summary": details}
             order.updated_at = now
             session.add(
                 AgentTrace(
@@ -358,6 +387,37 @@ class Repository:
                     details=details,
                 )
             )
+            if held_p1:
+                order.run_lease_until = None
+                if approval is not None and approval.priority == "P1":
+                    assessment_fields = approval.model_dump(mode="json")
+                    order.parts = assessment_fields.pop("parts")
+                    order.domain = approval.domain
+                    order.dispatch_ready = approval.dispatch_ready
+                    order.assessment = {
+                        **(order.assessment or {}),
+                        **assessment_fields,
+                        "summary": details,
+                    }
+                    if order.dispatch_ready:
+                        zone.projection_dirty = True
+                    session.add(
+                        AgentTrace(
+                            incident_id=order.id,
+                            run_id=run.run_id,
+                            event=APPROVED_DECISION_EVENT,
+                            details=approval.model_dump(mode="json"),
+                        )
+                    )
+                else:
+                    order.assessment = {
+                        **(order.assessment or {}),
+                        "dispatch_ready": False,
+                        "summary": details,
+                    }
+                return True
+
+            order.assessment = {"summary": details}
             if approval is None:
                 order.status = summary.branch
                 order.triaged_at = now

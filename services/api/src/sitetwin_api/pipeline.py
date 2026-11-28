@@ -206,6 +206,11 @@ class Pipeline:
         ):
             return
 
+        if run.issued:
+            if approval.priority == "P1" and approval.dispatch_ready:
+                await self.dispatch(run.incident_id, run.run_id)
+            return
+
         order = await self.tool(
             run.incident_id,
             run.run_id,
