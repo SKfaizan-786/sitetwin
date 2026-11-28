@@ -1,0 +1,28 @@
+# Next.js and Node
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+
+# Python
+__pycache__/
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.pyc
+
+# Local environment and credentials
+.env
+.env.*
+!/.env.example
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+.vscode/
+
+# Local logs, scratch files, and uploads
+*.log
+logs/
+tmp/
+uploads/
