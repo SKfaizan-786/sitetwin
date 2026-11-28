@@ -1,0 +1,17 @@
+[project]
+name = "sitetwin"
+version = "0.1.0"
+requires-python = ">=3.11"
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = ["services/api"]
+
+[dependency-groups]
+dev = ["aiosqlite>=0.20,<1", "pytest>=8,<10", "ruff>=0.11,<1"]
+
+[tool.ruff]
+target-version = "py311"
+src = ["services/api/src"]
