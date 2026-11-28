@@ -228,14 +228,23 @@ class Pipeline:
         finally:
             await self.project(incident_id, run_id)
 
-    async def assign(self, incident_id: UUID, run_id: UUID | None) -> None:
+    async def assign(
+        self,
+        incident_id: UUID,
+        run_id: UUID | None,
+        *,
+        previously_held: bool = False,
+    ) -> None:
+        # A held receipt from an earlier deployment is immutable. Use a second
+        # stable key for recovery once the order has become eligible.
+        operation = "assign_after_hold" if previously_held else "assign_technician"
         await self.tool(
             incident_id,
             run_id,
             "assign_technician",
             AssignTechnicianIn(
                 work_order_id=incident_id,
-                request_id=uuid5(incident_id, "assign_technician"),
+                request_id=uuid5(incident_id, operation),
             ),
             AssignTechnicianOut,
         )

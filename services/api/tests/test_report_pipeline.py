@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import hashlib
 import json
 import os
 import socket
@@ -7,7 +8,7 @@ from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 
 import httpx
 import pytest
@@ -26,9 +27,12 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from sitetwin_api.ingest_sops import seed
 from sitetwin_api.intake import MAX_PHOTO_BYTES
-from sitetwin_api.main import create_app
+from sitetwin_api.main import build_pipeline, create_app
+from sitetwin_api.mcp_client import FacilityClient, ToolFailure
 from sitetwin_api.settings import Settings
+from sitetwin_api.worker import recover
 from sitetwin_contracts.decisions import SLA_ESCALATED_EVENT
+from sitetwin_contracts.mcp import AssignTechnicianIn, AssignTechnicianOut
 from sitetwin_facility_db.embeddings import Embedder
 from sitetwin_facility_db.models import (
     AgentTrace,
@@ -771,6 +775,81 @@ async def test_confirm_zone_on_issued_p1_preserves_sla(live, photo, grounded):
     assert confirmation["details"]["dispatch_released"] is grounded
     if grounded:
         assert events.index("zone.confirmed") < events.index("tool.assign_technician")
+
+
+@pytest.mark.parametrize("legacy_hold", [False, True])
+async def test_recovery_assigns_acknowledged_order(
+    live, db, photo, monkeypatch, legacy_hold
+):
+    client, _, sessions, technician_id, settings = live
+    real_call = FacilityClient.call
+
+    async def fail_assignment(self, name, request, result_type, *, timeout):
+        if name == "assign_technician":
+            raise ToolFailure
+        return await real_call(self, name, request, result_type, timeout=timeout)
+
+    data = fields()
+    incident_id = UUID(data["incident_id"])
+    with monkeypatch.context() as patch:
+        patch.setattr(FacilityClient, "call", fail_assignment)
+        response = await client.post(
+            REPORTS, json=json_report(data, photo), headers=auth("resident")
+        )
+    assert response.json()["status"] == "open" and response.json()["priority"] == "P1"
+    manager = auth("manager")
+    before = (await client.get(ORDERS, headers=manager)).json()[0]
+    assert before["dispatch_ready"] and before["technician_id"] is None
+    acknowledgement = await client.post(
+        f"{ORDERS}/{incident_id}/acknowledge", headers=manager
+    )
+    assert acknowledgement.status_code == 200
+    acknowledged = acknowledgement.json()
+    assert acknowledged["status"] == "acknowledged" and acknowledged["acknowledged_at"]
+
+    if legacy_hold:
+        request = AssignTechnicianIn(
+            work_order_id=incident_id,
+            request_id=uuid5(incident_id, "assign_technician"),
+        )
+        async with sessions.begin() as session:
+            order = await session.get(WorkOrder, incident_id)
+            session.add(
+                AgentTrace(
+                    incident_id=incident_id,
+                    run_id=order.run_id,
+                    event="tool.assign_technician",
+                    tool_name="assign_technician",
+                    idempotency_key=request.request_id,
+                    request_hash=hashlib.sha256(
+                        request.model_dump_json().encode()
+                    ).hexdigest(),
+                    details=AssignTechnicianOut(
+                        work_order_id=incident_id,
+                        outcome="dispatch_held",
+                        technician_id=None,
+                    ).model_dump(mode="json"),
+                )
+            )
+
+    pipeline = build_pipeline(settings, db, FacilityClient(settings))
+    assert len(await pipeline.repo.pending_assignments()) == 1
+    await recover(pipeline)
+    await recover(pipeline)
+    assert await pipeline.repo.pending_assignments() == []
+    after = (await client.get(ORDERS, headers=auth("technician"))).json()[0]
+    assert after["technician_id"] == str(technician_id)
+    assert after["status"] == after["sla_state"] == "acknowledged"
+    assert after["acknowledged_at"] == acknowledged["acknowledged_at"]
+    for field in ("id", "reported_at", "issued_at", "ack_due_at"):
+        assert after[field] == before[field]
+    traces = await get_traces(client, str(incident_id))
+    outcomes = [
+        row["details"]["outcome"]
+        for row in traces
+        if row["event"] == "tool.assign_technician"
+    ]
+    assert outcomes == (["dispatch_held", "assigned"] if legacy_hold else ["assigned"])
 
 
 async def test_capture_guardrails(live, photo):

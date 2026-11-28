@@ -437,26 +437,27 @@ class Repository:
                 )
             )
 
-    async def pending_assignments(self) -> list[tuple[UUID, UUID | None]]:
-        assignment_exists = (
-            select(AgentTrace.id)
-            .where(
-                AgentTrace.incident_id == WorkOrder.id,
-                AgentTrace.event == "tool.assign_technician",
-            )
-            .exists()
+    async def pending_assignments(self) -> list[tuple[UUID, UUID | None, bool]]:
+        attempts = select(AgentTrace.id).where(
+            AgentTrace.incident_id == WorkOrder.id,
+            AgentTrace.event == "tool.assign_technician",
         )
+        held = AgentTrace.details["outcome"].as_string() == "dispatch_held"
         async with self.sessions() as session:
             return (
                 (
                     await session.execute(
-                        select(WorkOrder.id, WorkOrder.run_id)
+                        select(
+                            WorkOrder.id,
+                            WorkOrder.run_id,
+                            attempts.where(held).exists(),
+                        )
                         .where(
-                            WorkOrder.status == "open",
+                            WorkOrder.status.in_(("open", "acknowledged")),
                             WorkOrder.issued_at.is_not(None),
                             WorkOrder.dispatch_ready.is_(True),
                             WorkOrder.technician_id.is_(None),
-                            ~assignment_exists,
+                            ~attempts.where(~held).exists(),
                         )
                         .order_by(WorkOrder.reported_at, WorkOrder.id)
                     )

@@ -98,7 +98,7 @@ class OrderOperations:
                 technician_id = order.technician_id
             elif (
                 order.issued_at is None
-                or order.status != "open"
+                or order.status not in ("open", "acknowledged")
                 or not order.dispatch_ready
                 or order.domain is None
             ):
@@ -119,7 +119,8 @@ class OrderOperations:
                 if technician_id is not None:
                     outcome = "assigned"
                     order.technician_id = technician_id
-                    order.status = "assigned"
+                    if order.status == "open":
+                        order.status = "assigned"
                     order.updated_at = await self.transactions.now(session)
                     zone.projection_dirty = True
             return AssignTechnicianOut(
