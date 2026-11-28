@@ -20,7 +20,7 @@ services/mcp/
 packages/contracts/        Shared Pydantic request, result, and decision types
 data/sops/
   electrical-motor.md
-  plumbing.md
+  plumbing-water.md
   hvac-ac.md
   civil-safety.md
 docs/                      Challenge stages and runbooks
