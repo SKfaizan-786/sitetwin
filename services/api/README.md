@@ -63,6 +63,8 @@ Omit `acoustic_profile` or `gps` when permission is declined. The acoustic profi
 
 If a report is held in `needs_review` with reason `zone_confirmation_required`, send its recorded `building_code`, `floor_code`, and `zone_code` as JSON to the confirmation endpoint. A successful confirmation reuses the saved evidence and creates one new triage run. Repeating the confirmation returns the current report status. A response of 202 means triage is in progress. The original submission keeps its original replay hash.
 
+For an open P1 held for the same reason, confirmation releases dispatch when the existing assessment has approved SOP grounding. The issued work order and its original SLA deadline are preserved.
+
 ### Subscribe to changes
 
 Use a streaming `fetch` with the manager's Bearer header. The first SSE event is `snapshot` with `server_time`, `zones`, and `work_orders`. Apply `work_order` and `zone` updates by ID and use `escalation` for escalation alerts. Reconnect with the same header and replace the local state with the new snapshot. The browser can compute countdowns from `ack_due_at` and the initial server clock. Keep buffering disabled for this endpoint at reverse proxies.

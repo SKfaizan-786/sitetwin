@@ -702,6 +702,77 @@ async def test_confirm_zone_resumes_existing_incident(
     } <= set(resumed_events)
 
 
+@pytest.mark.parametrize("grounded", [True, False])
+async def test_confirm_zone_on_issued_p1_preserves_sla(live, photo, grounded):
+    client, model, _, technician_id, _ = live
+    model.mode = "P1" if grounded else "fake_id"
+    tag = fields()
+    incident = tag.pop("incident_id")
+    report = json_report(
+        tag | {"incident_id": incident, "gps": GPS | {"lat": GPS["lat"] + 0.1}},
+        photo,
+    )
+    response = await client.post(REPORTS, json=report, headers=auth("resident"))
+    assert response.json()["status"] == "open"
+    assert response.json()["priority"] == "P1"
+    assert response.json()["reason"] == "zone_confirmation_required"
+    assert response.json()["zone_confirmation_required"]
+    model_calls = len(model.calls)
+    manager = auth("manager")
+    path = f"/api/v1/incidents/{incident}/confirm-zone"
+    assert (await client.post(path, json=tag, headers=auth("guard"))).status_code == 404
+    expected_status = "assigned" if grounded else "open"
+    async with client.stream("GET", STREAM, headers=manager) as stream:
+        lines = stream.aiter_lines()
+        snapshot = await next_event(lines, "snapshot")
+        before = snapshot["work_orders"][0]
+        assert not before["dispatch_ready"] and before["technician_id"] is None
+        assert before["ack_due_at"]
+        replies = await asyncio.gather(
+            *(client.post(path, json=tag, headers=manager) for _ in range(2))
+        )
+        assert all(reply.status_code == 200 for reply in replies)
+        after = await next_event(
+            lines,
+            "work_order",
+            matches=lambda row: (
+                not row["zone_confirmation_required"]
+                and row["status"] == expected_status
+            ),
+        )
+        assert after["dispatch_ready"] is grounded
+        assert after["technician_id"] == (str(technician_id) if grounded else None)
+        for key in ("id", "reported_at", "issued_at", "ack_due_at"):
+            assert after[key] == before[key]
+        assert after["id"] == incident
+        if grounded:
+            zone = await next_event(
+                lines,
+                "zone",
+                matches=lambda row: any(
+                    order["id"] == incident and order["status"] == "assigned"
+                    for order in row["active_incidents"]
+                ),
+            )
+            assert zone["view_state"] == "critical"
+
+    replay = await client.post(path, json=tag, headers=manager)
+    assert replay.json()["status"] == expected_status
+    assert (
+        replay.json()["evidence_revision"] == response.json()["evidence_revision"] + 1
+    )
+    assert len(model.calls) == model_calls
+    traces = await get_traces(client, incident)
+    events = [row["event"] for row in traces]
+    assert events.count("zone.confirmed") == events.count("tool.create_work_order") == 1
+    assert events.count("tool.assign_technician") == int(grounded)
+    assert events.count("tool.update_digital_twin") == 1 + int(grounded)
+    confirmation = next(row for row in traces if row["event"] == "zone.confirmed")
+    assert confirmation["details"]["dispatch_released"] is grounded
+    if grounded:
+        assert events.index("zone.confirmed") < events.index("tool.assign_technician")
+
+
 async def test_capture_guardrails(live, photo):
     client, model, _, _, _ = live
     conflicting_gps = {"lat": GPS["lat"] + 0.1, "lng": GPS["lng"]}

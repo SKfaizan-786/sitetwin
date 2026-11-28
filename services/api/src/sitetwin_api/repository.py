@@ -45,6 +45,12 @@ class Run:
     evidence: Evidence
 
 
+@dataclass(frozen=True)
+class ReleasedDispatch:
+    incident_id: UUID
+    run_id: UUID | None
+
+
 class Repository:
     def __init__(self, engine: AsyncEngine, photos: PhotoStore) -> None:
         self.sessions = async_sessionmaker(engine, expire_on_commit=False)
@@ -173,47 +179,79 @@ class Repository:
 
     async def confirm_zone(
         self, incident_id: UUID, tag: ZoneTag, principal: Principal
-    ) -> Run | None:
+    ) -> Run | ReleasedDispatch | None:
         async with self.write() as session:
             zone, order = await self.lock_order(session, incident_id)
             if principal.role != "manager" and order.reporter_ref != principal.subject:
                 raise MissingRecord
             if tag != ZoneTag.model_validate(zone, from_attributes=True):
                 raise StateConflict
-            summary = (order.assessment or {}).get("summary", {})
+            assessment = order.assessment or {}
+            summary = assessment.get("summary", {})
             if order.evidence.get("gps_status") != "mismatch":
                 raise StateConflict
             now = await self.now(session)
             if order.evidence.get("zone_confirmed"):
                 return self.claim_locked(order, zone, now)
-            if (
-                order.status != "needs_review"
-                or summary.get("reason") != "zone_confirmation_required"
-            ):
+            held_p1 = (
+                order.status == "open"
+                and order.priority == "P1"
+                and order.issued_at is not None
+                and order.dispatch_ready is False
+            )
+            if (order.status != "needs_review" and not held_p1) or summary.get(
+                "reason"
+            ) != "zone_confirmation_required":
                 raise StateConflict
 
             # Keep the intake receipt immutable and let the new evidence revision
             # fence off stale runs and replays of the original capture.
             order.evidence = {**order.evidence, "zone_confirmed": True}
             order.evidence_revision += 1
-            order.status = "reported"
-            order.assessment = None
-            order.triaged_at = None
             order.updated_at = now
-            run = self.claim_locked(order, zone, now)
+            if held_p1:
+                # Legacy decisions may report the zone mismatch ahead of missing
+                # grounding. Preserve that hold unless an approved SOP is present.
+                order.dispatch_ready = bool(
+                    order.domain
+                    and assessment.get("sop_chunk_ids")
+                    and summary.get("citations")
+                    and summary.get("photo_assessment") == "usable"
+                )
+                reason = (
+                    "critical_visible" if order.dispatch_ready else "no_applicable_sop"
+                )
+                order.assessment = {
+                    **assessment,
+                    "dispatch_ready": order.dispatch_ready,
+                    "summary": {**summary, "reason": reason},
+                }
+                if order.dispatch_ready:
+                    zone.projection_dirty = True
+                action = (
+                    ReleasedDispatch(order.id, order.run_id)
+                    if order.dispatch_ready
+                    else None
+                )
+            else:
+                order.status = "reported"
+                order.assessment = None
+                order.triaged_at = None
+                action = self.claim_locked(order, zone, now)
             session.add(
                 AgentTrace(
                     incident_id=incident_id,
-                    run_id=run.run_id,
+                    run_id=order.run_id,
                     event="zone.confirmed",
                     details={
                         "zone_id": str(zone.id),
                         "role": principal.role,
-                        "evidence_revision": run.revision,
+                        "evidence_revision": order.evidence_revision,
+                        "dispatch_released": order.dispatch_ready,
                     },
                 )
             )
-            return run
+            return action
 
     @staticmethod
     def claim_locked(order: WorkOrder, zone: Zone, now: datetime) -> Run | None:

@@ -18,7 +18,12 @@ from sitetwin_api.auth import ReportRateLimiter, allow
 from sitetwin_api.intake import JSONReport, PhotoStore, ZoneTag, parse_report, prepare
 from sitetwin_api.mcp_client import FacilityClient, ToolFailure
 from sitetwin_api.pipeline import Pipeline
-from sitetwin_api.repository import MissingRecord, Repository, StateConflict
+from sitetwin_api.repository import (
+    MissingRecord,
+    ReleasedDispatch,
+    Repository,
+    StateConflict,
+)
 from sitetwin_api.settings import Principal, Settings
 from sitetwin_api.views import OrderView, ReadViews, ReportView, TraceView, ZoneList
 from sitetwin_api.worker import SweepResult, periodic, recover, sweep
@@ -193,10 +198,13 @@ def create_app(
         principal: Reporter,
     ) -> ReportView:
         """Confirm the recorded indoor tag as the original reporter or a manager."""
-        run = await pipeline.repo.confirm_zone(incident_id, tag, principal)
-        if run:
+        action = await pipeline.repo.confirm_zone(incident_id, tag, principal)
+        if action:
             try:
-                await pipeline.resume(run)
+                if isinstance(action, ReleasedDispatch):
+                    await pipeline.dispatch(action.incident_id, action.run_id)
+                else:
+                    await pipeline.resume(action)
             except ToolFailure:
                 logger.warning("Confirmed report pipeline paused after an MCP failure")
         result = await views.report(incident_id)

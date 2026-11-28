@@ -217,11 +217,16 @@ class Pipeline:
             ),
             CreateWorkOrderOut,
         )
-        try:
-            if order.dispatch_ready:
-                await self.assign(run.incident_id, run.run_id)
-        finally:
+        if order.dispatch_ready:
+            await self.dispatch(run.incident_id, run.run_id)
+        else:
             await self.project(run.incident_id, run.run_id)
+
+    async def dispatch(self, incident_id: UUID, run_id: UUID | None) -> None:
+        try:
+            await self.assign(incident_id, run_id)
+        finally:
+            await self.project(incident_id, run_id)
 
     async def assign(self, incident_id: UUID, run_id: UUID | None) -> None:
         await self.tool(
