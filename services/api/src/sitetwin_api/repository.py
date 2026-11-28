@@ -3,6 +3,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 from uuid import UUID, uuid4
 
 from sqlalchemy import DateTime, func, or_, select, text
@@ -20,6 +21,8 @@ from sitetwin_contracts.decisions import (
 from sitetwin_facility_db.models import AgentTrace, WorkOrder, Zone
 
 INTAKE_EVENT = "intake.received"
+REVIEW_EVENT = "manager.review"
+ReviewAction = Literal["rerun", "dismiss", "resolve"]
 ACTIVE_STATUSES = ("open", "assigned", "acknowledged")
 RUN_LEASE = timedelta(seconds=90)
 
@@ -194,7 +197,7 @@ class Repository:
             if order.evidence.get("zone_confirmed"):
                 return self.claim_locked(order, zone, now)
             held_p1 = (
-                order.status == "open"
+                order.status in ("open", "acknowledged")
                 and order.priority == "P1"
                 and order.issued_at is not None
                 and order.dispatch_ready is False
@@ -252,6 +255,59 @@ class Repository:
                 )
             )
             return action
+
+    async def review(
+        self, incident_id: UUID, request_id: UUID, action: ReviewAction
+    ) -> tuple[Run | None, bool]:
+        async with self.write() as session:
+            zone, order = await self.lock_order(session, incident_id)
+            receipt = await session.scalar(
+                select(AgentTrace).where(
+                    AgentTrace.incident_id == incident_id,
+                    AgentTrace.event == REVIEW_EVENT,
+                    AgentTrace.idempotency_key == request_id,
+                )
+            )
+            if receipt:
+                if receipt.details["action"] != action:
+                    raise StateConflict
+                return None, False
+            if action == "resolve":
+                if order.issued_at is None or order.status not in ACTIVE_STATUSES:
+                    raise StateConflict
+            elif order.status != "needs_review" or order.issued_at is not None:
+                raise StateConflict
+
+            now = await self.now(session)
+            previous_status = order.status
+            order.updated_at = now
+            run = None
+            if action == "rerun":
+                order.status = "reported"
+                order.assessment = None
+                order.triaged_at = None
+                order.run_lease_until = None
+                run = self.claim_locked(order, zone, now)
+            elif action == "dismiss":
+                order.status = "dismissed"
+            else:
+                order.status = "resolved"
+                zone.projection_dirty = True
+            session.add(
+                AgentTrace(
+                    incident_id=incident_id,
+                    run_id=order.run_id,
+                    event=REVIEW_EVENT,
+                    idempotency_key=request_id,
+                    details={
+                        "action": action,
+                        "role": "manager",
+                        "previous_status": previous_status,
+                        "evidence_revision": order.evidence_revision,
+                    },
+                )
+            )
+            return run, action == "resolve"
 
     @staticmethod
     def claim_locked(order: WorkOrder, zone: Zone, now: datetime) -> Run | None:

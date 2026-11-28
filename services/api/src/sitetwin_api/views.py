@@ -36,14 +36,18 @@ class ReportView(BaseModel):
     evidence_revision: int
     status: Status
     priority: Priority | None
-    branch: Literal["processing", "needs_retake", "manager_review", "work_order"]
+    branch: Literal[
+        "processing", "needs_retake", "manager_review", "work_order", "closed"
+    ]
     reason: str | None
     zone_confirmation_required: bool
 
     @classmethod
     def from_order(cls, order: WorkOrder) -> "ReportView":
         summary = (order.assessment or {}).get("summary", {})
-        if order.status == "needs_retake":
+        if order.status in ("resolved", "dismissed"):
+            branch = "closed"
+        elif order.status == "needs_retake":
             branch = "needs_retake"
         elif order.status == "needs_review" or (
             order.issued_at and not order.technician_id

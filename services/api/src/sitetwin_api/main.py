@@ -22,11 +22,13 @@ from sitetwin_api.repository import (
     MissingRecord,
     ReleasedDispatch,
     Repository,
+    ReviewAction,
     StateConflict,
 )
 from sitetwin_api.settings import Principal, Settings
 from sitetwin_api.views import OrderView, ReadViews, ReportView, TraceView, ZoneList
 from sitetwin_api.worker import SweepResult, periodic, recover, sweep
+from sitetwin_contracts.mcp import Contract
 from sitetwin_facility_db.database import database_engine
 
 logger = logging.getLogger(__name__)
@@ -39,6 +41,11 @@ Internal = Annotated[Principal, Depends(allow("internal"))]
 class Health(BaseModel):
     database: bool
     mcp: bool
+
+
+class ReviewRequest(Contract):
+    request_id: UUID
+    action: ReviewAction
 
 
 def build_pipeline(
@@ -207,6 +214,33 @@ def create_app(
                     await pipeline.resume(action)
             except ToolFailure:
                 logger.warning("Confirmed report pipeline paused after an MCP failure")
+        result = await views.report(incident_id)
+        if result.status == "reported":
+            response.status_code = 202
+        return result
+
+    @app.post(
+        "/api/v1/incidents/{incident_id}/review",
+        tags=["Incidents"],
+        responses={
+            202: {"model": ReportView, "description": "Triage in progress"},
+            409: {"description": "Invalid state or conflicting action replay"},
+        },
+    )
+    async def review_incident(
+        incident_id: UUID, review: ReviewRequest, response: Response, principal: Manager
+    ) -> ReportView:
+        """Rerun or dismiss a review draft, or resolve an issued order."""
+        run, project_zone = await pipeline.repo.review(
+            incident_id, review.request_id, review.action
+        )
+        try:
+            if run:
+                await pipeline.resume(run)
+            elif project_zone:
+                await pipeline.project(incident_id, None)
+        except ToolFailure:
+            logger.warning("Manager review follow-up paused after an MCP failure")
         result = await views.report(incident_id)
         if result.status == "reported":
             response.status_code = 202

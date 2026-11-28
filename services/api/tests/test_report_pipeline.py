@@ -99,6 +99,8 @@ class AssessmentDouble:
         self.retrieval_counts = []
 
     def respond(self, messages, info):
+        if self.mode == "unavailable":
+            raise RuntimeError("Synthetic model outage")
         user = next(
             part for part in messages[-1].parts if isinstance(part, UserPromptPart)
         )
@@ -706,8 +708,12 @@ async def test_confirm_zone_resumes_existing_incident(
     } <= set(resumed_events)
 
 
-@pytest.mark.parametrize("grounded", [True, False])
-async def test_confirm_zone_on_issued_p1_preserves_sla(live, photo, grounded):
+@pytest.mark.parametrize(
+    ("grounded", "ack_before_confirm"), [(True, False), (False, False), (True, True)]
+)
+async def test_confirm_zone_on_issued_p1_preserves_sla(
+    live, photo, grounded, ack_before_confirm
+):
     client, model, _, technician_id, _ = live
     model.mode = "P1" if grounded else "fake_id"
     tag = fields()
@@ -726,6 +732,10 @@ async def test_confirm_zone_on_issued_p1_preserves_sla(live, photo, grounded):
     path = f"/api/v1/incidents/{incident}/confirm-zone"
     assert (await client.post(path, json=tag, headers=auth("guard"))).status_code == 404
     expected_status = "assigned" if grounded else "open"
+    if ack_before_confirm:
+        ack = await client.post(f"{ORDERS}/{incident}/acknowledge", headers=manager)
+        assert ack.json()["status"] == "acknowledged"
+        expected_status = "acknowledged"
     async with client.stream("GET", STREAM, headers=manager) as stream:
         lines = stream.aiter_lines()
         snapshot = await next_event(lines, "snapshot")
@@ -742,14 +752,15 @@ async def test_confirm_zone_on_issued_p1_preserves_sla(live, photo, grounded):
             matches=lambda row: (
                 not row["zone_confirmation_required"]
                 and row["status"] == expected_status
+                and bool(row["technician_id"]) is grounded
             ),
         )
         assert after["dispatch_ready"] is grounded
         assert after["technician_id"] == (str(technician_id) if grounded else None)
-        for key in ("id", "reported_at", "issued_at", "ack_due_at"):
+        for key in ("id", "reported_at", "issued_at", "ack_due_at", "acknowledged_at"):
             assert after[key] == before[key]
         assert after["id"] == incident
-        if grounded:
+        if grounded and not ack_before_confirm:
             zone = await next_event(
                 lines,
                 "zone",
@@ -850,6 +861,159 @@ async def test_recovery_assigns_acknowledged_order(
         if row["event"] == "tool.assign_technician"
     ]
     assert outcomes == (["dispatch_held", "assigned"] if legacy_hold else ["assigned"])
+
+
+@pytest.mark.parametrize("reason", ["assessment_unavailable", "sop_unavailable"])
+async def test_manager_reruns_review_after_outage(live, photo, monkeypatch, reason):
+    client, model, _, technician_id, _ = live
+    model.mode = "unavailable" if reason == "assessment_unavailable" else "P2"
+    call = FacilityClient.call
+
+    async def fail_search(self, name, request, result_type, *, timeout):
+        if name == "search_facility_sops":
+            raise ToolFailure
+        return await call(self, name, request, result_type, timeout=timeout)
+
+    data = fields()
+    payload = json_report(data, photo)
+    incident_id = data["incident_id"]
+    reporter, manager = auth("resident"), auth("manager")
+    with monkeypatch.context() as patch:
+        if reason == "sop_unavailable":
+            patch.setattr(FacilityClient, "call", fail_search)
+        original = await client.post(REPORTS, json=payload, headers=reporter)
+    assert original.json()["status"] == "needs_review"
+    assert original.json()["reason"] == reason
+    model.mode = "P2"
+    path = f"/api/v1/incidents/{incident_id}/review"
+    command = {"request_id": str(uuid4()), "action": "rerun"}
+    assert (await client.post(path, json=command, headers=reporter)).status_code == 403
+    async with client.stream("GET", STREAM, headers=manager) as stream:
+        lines = stream.aiter_lines()
+        snapshot = await next_event(lines, "snapshot")
+        before = snapshot["work_orders"][0]
+        replies = await asyncio.gather(
+            *(client.post(path, json=command, headers=manager) for _ in range(2))
+        )
+        assert sorted(reply.status_code for reply in replies) in (
+            [200, 200],
+            [200, 202],
+        )
+        assigned = await next_event(
+            lines,
+            "work_order",
+            matches=lambda row: row["status"] == "assigned",
+        )
+        assert assigned["id"] == incident_id
+        assert assigned["technician_id"] == str(technician_id)
+        assert assigned["reported_at"] == before["reported_at"]
+        due = datetime.fromisoformat(assigned["ack_due_at"])
+        assert due == datetime.fromisoformat(before["reported_at"]) + timedelta(
+            minutes=30
+        )
+        twin = await next_event(
+            lines, "zone", matches=lambda row: row["view_state"] == "urgent"
+        )
+        assert twin["active_incidents"][0]["id"] == incident_id
+
+    repeat = await client.post(path, json=command, headers=manager)
+    assert repeat.json()["status"] == "assigned"
+    assert repeat.json()["evidence_revision"] == original.json()["evidence_revision"]
+    tampered = await client.post(
+        path, json=command | {"action": "dismiss"}, headers=manager
+    )
+    assert tampered.status_code == 409
+    assert (
+        await client.post(
+            REPORTS, json=payload | {"zone_confirmed": True}, headers=reporter
+        )
+    ).status_code == 409
+    traces = await get_traces(client, incident_id)
+    reviewed = [row for row in traces if row["event"] == "manager.review"]
+    assert len(reviewed) == 1 and reviewed[0]["details"]["action"] == "rerun"
+    assert [row["event"] for row in traces].count("tool.create_work_order") == 1
+    assert any(
+        row["event"] == "tool.search_facility_sops"
+        and row["run_id"] == reviewed[0]["run_id"]
+        for row in traces
+    )
+
+
+async def test_manager_dismisses_review_and_sse_removes_incident(live, photo):
+    client, model, _, _, _ = live
+    model.mode = "irrelevant"
+    data = fields()
+    payload = json_report(data, photo)
+    incident_id = data["incident_id"]
+    manager = auth("manager")
+    result = await client.post(REPORTS, json=payload, headers=auth("resident"))
+    assert result.json()["status"] == "needs_review"
+    path = f"/api/v1/incidents/{incident_id}/review"
+    rerun = {"request_id": str(uuid4()), "action": "rerun"}
+    assert (await client.post(path, json=rerun, headers=manager)).json()[
+        "status"
+    ] == "needs_review"
+    calls = len(model.calls)
+    assert (await client.post(path, json=rerun, headers=manager)).json()[
+        "status"
+    ] == "needs_review"
+    assert len(model.calls) == calls
+    dismiss = {"request_id": str(uuid4()), "action": "dismiss"}
+    async with client.stream("GET", STREAM, headers=manager) as stream:
+        lines = stream.aiter_lines()
+        before = await next_event(lines, "snapshot")
+        assert before["work_orders"][0]["id"] == incident_id
+        response = await client.post(path, json=dismiss, headers=manager)
+        assert response.json()["status"] == "dismissed"
+        assert response.json()["branch"] == "closed"
+        after = await next_event(lines, "snapshot")
+        assert after["work_orders"] == []
+    assert (
+        await client.post(path, json=dismiss, headers=manager)
+    ).json() == response.json()
+    assert (
+        await client.post(
+            path, json={"request_id": str(uuid4()), "action": "rerun"}, headers=manager
+        )
+    ).status_code == 409
+    traces = await get_traces(client, incident_id)
+    assert [
+        row["details"]["action"] for row in traces if row["event"] == "manager.review"
+    ] == ["rerun", "dismiss"]
+    assert not any(row["event"] == "tool.create_work_order" for row in traces)
+
+
+async def test_manager_resolves_escalated_order_and_clears_twin(live, photo):
+    client, _, sessions, _, _ = live
+    data = fields()
+    incident_id = data["incident_id"]
+    manager = auth("manager")
+    initial = await client.post(
+        REPORTS, json=json_report(data, photo), headers=auth("resident")
+    )
+    assert initial.json()["status"] == "assigned"
+    async with sessions.begin() as session:
+        await session.execute(
+            update(WorkOrder)
+            .where(WorkOrder.id == UUID(incident_id))
+            .values(ack_due_at=datetime.now(UTC) - timedelta(seconds=1))
+        )
+    assert (await client.post(SWEEP, headers=auth("internal"))).json()["escalated"] == 1
+    path = f"/api/v1/incidents/{incident_id}/review"
+    resolve = {"request_id": str(uuid4()), "action": "resolve"}
+    assert (await client.post(path, json=resolve, headers=manager)).json()[
+        "status"
+    ] == "resolved"
+    assert (await client.post(path, json=resolve, headers=manager)).json()[
+        "status"
+    ] == "resolved"
+    zones = (await client.get(ZONES, headers=manager)).json()["zones"]
+    assert all(zone["view_state"] == "clear" for zone in zones)
+    traces = await get_traces(client, incident_id)
+    assert [
+        row["details"]["action"] for row in traces if row["event"] == "manager.review"
+    ] == ["resolve"]
+    assert (await client.post(SWEEP, headers=auth("internal"))).json()["escalated"] == 0
 
 
 async def test_capture_guardrails(live, photo):

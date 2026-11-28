@@ -44,6 +44,7 @@ The API worker sweeps for due P1s every `SLA_POLL_SECONDS` and resumes interrupt
 | `GET /health` | Public | Checks database and authenticated MCP connectivity. Returns 503 when either is unavailable. |
 | `POST /api/v1/reports` | Resident, guard, or manager | Accepts new reports and retakes. Returns the stored status, decision branch, and whether zone confirmation is needed. A durable report still processing returns 202. |
 | `POST /api/v1/incidents/{incident_id}/confirm-zone` | Original reporter or manager | Confirms the recorded indoor tag and resumes triage for a report held by a GPS mismatch. |
+| `POST /api/v1/incidents/{incident_id}/review` | Manager | Reruns or dismisses a review draft, or resolves an issued order. |
 | `GET /api/v1/twin/zones` | Manager | Lists zones with projection state, active incidents, UTC deadlines, and the server clock. |
 | `GET /api/v1/twin/stream` | Manager | Streams a current snapshot and subsequent order, zone, and escalation changes. |
 | `GET /api/v1/work-orders` | Manager or technician | Lists manager-visible reports and work orders or the technician's assigned orders. Supports `limit` and `offset`. |
@@ -63,7 +64,20 @@ Omit `acoustic_profile` or `gps` when permission is declined. The acoustic profi
 
 If a report is held in `needs_review` with reason `zone_confirmation_required`, send its recorded `building_code`, `floor_code`, and `zone_code` as JSON to the confirmation endpoint. A successful confirmation reuses the saved evidence and creates one new triage run. Repeating the confirmation returns the current report status. A response of 202 means triage is in progress. The original submission keeps its original replay hash.
 
-For an open P1 held for the same reason, confirmation releases dispatch when the existing assessment has approved SOP grounding. The issued work order and its original SLA deadline are preserved.
+For an open or acknowledged P1 held for the same reason, confirmation releases dispatch when the existing assessment has approved SOP grounding. The issued work order, acknowledgment, and original SLA deadline are preserved.
+
+### Review and close incidents
+
+Send a JSON object with a fresh UUID `request_id` and an `action` of `rerun` or `dismiss` for an incident in `needs_review`. A rerun reuses the stored evidence and original report clock. If the photo has expired, triage can request a retake. Replaying the same action and request ID returns current state. Reusing that ID with a different action returns 409. Use `resolve` for an issued incident after it has been handled, including one that escalated.
+
+| State | Available transition |
+| --- | --- |
+| `reported` | Intake runs triage. The recovery worker reclaims an expired run lease. |
+| `needs_retake` | The original reporter submits a new capture with a new submission ID on the same incident. |
+| `needs_review` | A manager reruns or dismisses the draft. A zone mismatch also supports zone confirmation. |
+| `open`, `assigned`, `acknowledged` | Eligible orders can be assigned or recovered. Acknowledgment stops SLA escalation. A manager can resolve the order, and a grounded P1 held for a zone mismatch can release dispatch after confirmation. |
+| Escalated | Escalation is a timestamp on an issued order. A manager can acknowledge or resolve the order. |
+| `resolved`, `dismissed` | Terminal states. Closed incidents leave the active twin and remain in order and trace history. |
 
 ### Subscribe to changes
 
