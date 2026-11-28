@@ -4,12 +4,11 @@ version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = [
     "alembic>=1.15,<2",
-    "asyncpg>=0.30,<1",
-    "httpx>=0.28,<1",
-    "pgvector>=0.4,<1",
-    "python-dotenv>=1,<2",
-    "sqlalchemy[asyncio]>=2.0,<2.1",
+    "sitetwin-facility-db",
 ]
+
+[tool.uv.sources]
+sitetwin-facility-db = { workspace = true }
 
 [build-system]
 requires = ["hatchling"]

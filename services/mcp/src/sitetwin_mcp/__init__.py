@@ -1,0 +1,1 @@
+"""Standalone SiteTwin FastMCP service."""

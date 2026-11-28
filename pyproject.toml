@@ -7,11 +7,15 @@ requires-python = ">=3.11"
 package = false
 
 [tool.uv.workspace]
-members = ["services/api"]
+members = ["packages/contracts", "packages/facility-db", "services/api", "services/mcp"]
 
 [dependency-groups]
-dev = ["aiosqlite>=0.20,<1", "pytest>=8,<10", "ruff>=0.11,<1"]
+dev = ["aiosqlite>=0.20,<1", "pytest>=8,<10", "pytest-asyncio>=1,<2", "ruff>=0.11,<1"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 
 [tool.ruff]
 target-version = "py311"
-src = ["services/api/src"]
+src = ["packages/contracts/src", "packages/facility-db/src", "services/api/src", "services/mcp/src"]
