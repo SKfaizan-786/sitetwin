@@ -1,0 +1,352 @@
+import asyncio
+from datetime import timedelta
+from uuid import uuid4
+
+import pytest
+from conftest import NOW
+from fastmcp import Client
+from sqlalchemy import func, select, text, update
+from test_protocol import call, command, error, search
+
+from sitetwin_contracts.decisions import SLA_ESCALATED_EVENT, ApprovedPart
+from sitetwin_contracts.mcp import (
+    AssignTechnicianIn,
+    EscalateSlaIn,
+    UpdateDigitalTwinIn,
+)
+from sitetwin_facility_db.models import (
+    AgentTrace,
+    SopChunk,
+    Technician,
+    WorkOrder,
+    Zone,
+)
+from sitetwin_mcp.retrieval import cosine_distance
+
+
+def test_cosine_similarity():
+    assert cosine_distance([2, 0], [1, 0]) == pytest.approx(0)
+    assert cosine_distance([2, 0], [0, 3]) == pytest.approx(1)
+    assert cosine_distance([2, 0], [-1, 0]) == pytest.approx(2)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"priority": "critical"},
+        {"domain": "electrical"},
+        {"dispatch_ready": "true"},
+    ],
+)
+async def test_rejects_invalid_approved_decision(facility, approved, overrides):
+    await facility.trace(approved, **overrides)
+    async with Client(facility.server) as client:
+        request = command(facility.order_id, run_id=str(facility.run_id))
+        await error(client, "create_work_order", {"request": request}, "FORBIDDEN")
+
+
+@pytest.mark.parametrize(
+    "reason",
+    ["unretrieved", "inactive", "wrong_domain", "invalid_part", "stale_revision"],
+)
+async def test_fails_closed_on_ungrounded_decisions(facility, approved, reason):
+    async with Client(facility.server) as client:
+        hits = await call(client, "search_facility_sops", search(facility, limit=1))
+        retrieved = hits.hits[0].chunk_id
+        overrides = {"domain": "electrical_motor", "dispatch_ready": True}
+        chunk_id = retrieved
+        if reason == "unretrieved":
+            chunk_id = uuid4()
+        elif reason == "inactive":
+            async with facility.transactions.sessions() as session:
+                chunk_id = await session.scalar(
+                    select(SopChunk.id).where(SopChunk.active.is_(False))
+                )
+        elif reason == "wrong_domain":
+            overrides["domain"] = "plumbing"
+        elif reason == "invalid_part":
+            overrides["parts"] = [
+                ApprovedPart(
+                    name="Relay", part_number="EL-10", evidence_chunk_id=retrieved
+                ).model_dump(mode="json")
+            ]
+        elif reason == "stale_revision":
+            async with facility.transactions.sessions.begin() as session:
+                await session.execute(
+                    update(WorkOrder)
+                    .where(WorkOrder.id == facility.order_id)
+                    .values(evidence_revision=2)
+                )
+            overrides["evidence_revision"] = 2
+        await facility.trace(approved, sop_chunk_ids=[str(chunk_id)], **overrides)
+        request = command(facility.order_id, run_id=str(facility.run_id))
+        await error(client, "create_work_order", {"request": request}, "FORBIDDEN")
+
+    async with facility.transactions.sessions() as session:
+        order = await session.get(WorkOrder, facility.order_id)
+        assert order.issued_at is None and order.parts == []
+
+
+@pytest.mark.parametrize(("priority", "seconds"), [("P2", 1800), ("P3", 86400)])
+async def test_deadlines_use_the_report_clock(facility, approved, priority, seconds):
+    async with Client(facility.server) as client:
+        await call(client, "search_facility_sops", search(facility, limit=1))
+        await facility.trace(
+            approved,
+            priority=priority,
+            domain="electrical_motor",
+            dispatch_ready=True,
+            sop_chunk_ids=[str(facility.chunk_id)],
+        )
+        issued = await call(
+            client,
+            "create_work_order",
+            command(facility.order_id, run_id=str(facility.run_id)),
+        )
+    assert issued.ack_due_at == NOW + timedelta(seconds=seconds, minutes=-10)
+
+
+async def test_create_rejects_orphaned_zone_in_sqlite(facility):
+    order = await facility.draft(zone_id=uuid4())
+    async with Client(facility.server) as client:
+        request = command(order, run_id=str(facility.run_id))
+        await error(client, "create_work_order", {"request": request}, "NOT_FOUND")
+
+
+async def test_provider_failure_and_model_mismatch_are_sanitized(
+    facility, monkeypatch, caplog
+):
+    async def fail(*_args):
+        raise RuntimeError("private-provider-response")
+
+    async with Client(facility.server) as client:
+        with monkeypatch.context() as patch:
+            patch.setattr(type(facility.retrieval.embedder), "embed", fail)
+            await error(
+                client,
+                "search_facility_sops",
+                {"request": search(facility)},
+                "TEMPORARY_UNAVAILABLE",
+            )
+        async with facility.transactions.sessions.begin() as session:
+            await session.execute(
+                update(SopChunk)
+                .where(SopChunk.id == facility.chunk_id)
+                .values(embedding_model="other")
+            )
+        await error(
+            client,
+            "search_facility_sops",
+            {"request": search(facility)},
+            "TEMPORARY_UNAVAILABLE",
+        )
+    assert "private-provider-response" not in caplog.text
+
+
+async def test_search_rechecks_run_after_embedding(facility, monkeypatch):
+    embed = type(facility.retrieval.embedder).embed
+
+    async def supersede(self, http, query):
+        async with facility.transactions.sessions.begin() as session:
+            await session.execute(
+                update(WorkOrder)
+                .where(WorkOrder.id == facility.order_id)
+                .values(run_id=uuid4())
+            )
+        return await embed(self, http, query)
+
+    monkeypatch.setattr(type(facility.retrieval.embedder), "embed", supersede)
+    async with Client(facility.server) as client:
+        await error(
+            client, "search_facility_sops", {"request": search(facility)}, "CONFLICT"
+        )
+    async with facility.transactions.sessions() as session:
+        assert await session.scalar(select(func.count()).select_from(AgentTrace)) == 0
+
+
+async def test_assignment_once_with_concurrent_calls(facility):
+    order = await facility.issued()
+    first = AssignTechnicianIn(work_order_id=order, request_id=uuid4())
+    second = AssignTechnicianIn(work_order_id=order, request_id=uuid4())
+    results = await asyncio.gather(
+        facility.orders.assign(first), facility.orders.assign(second)
+    )
+    assert {result.outcome for result in results} == {"assigned", "already_assigned"}
+    assert {result.technician_id for result in results} == {facility.technician_id}
+    assert await facility.orders.assign(first) == results[0]
+
+
+async def test_dispatch_hold_and_eligible_roster_replay(facility):
+    order = await facility.issued()
+    held = await facility.issued(dispatch_ready=False)
+    async with Client(facility.server) as client:
+        result = await call(client, "assign_technician", command(held))
+        assert (result.outcome, result.technician_id) == ("dispatch_held", None)
+        async with facility.transactions.sessions.begin() as session:
+            await session.execute(update(Technician).values(on_duty=False))
+        request = command(order)
+        empty = await call(client, "assign_technician", request)
+        assert (empty.outcome, empty.technician_id) == ("no_eligible_technician", None)
+        async with facility.transactions.sessions.begin() as session:
+            await session.execute(
+                update(Technician)
+                .where(Technician.id == facility.technician_id)
+                .values(on_duty=True)
+            )
+        assert await call(client, "assign_technician", request) == empty
+        assert (
+            await call(client, "assign_technician", command(order))
+        ).outcome == "assigned"
+
+
+async def test_projection_uses_all_active_orders_and_versions_visible_state(facility):
+    urgent = await facility.issued(priority="P2")
+    critical = await facility.issued(status="acknowledged", acknowledged_at=NOW)
+    request = UpdateDigitalTwinIn(work_order_id=urgent, request_id=uuid4())
+    first = await facility.orders.project(request)
+    assert (first.state, first.version, first.changed) == ("critical", 1, True)
+    lower = await facility.issued(priority="P3")
+    same_state = await facility.orders.project(
+        request.model_copy(update={"request_id": uuid4()})
+    )
+    assert (same_state.state, same_state.version, same_state.changed) == (
+        "critical",
+        1,
+        False,
+    )
+    async with facility.transactions.sessions.begin() as session:
+        zone = await session.get(Zone, facility.zone_id)
+        assert zone.active_incident_ids == sorted(map(str, [urgent, critical, lower]))
+        await session.execute(
+            update(WorkOrder).where(WorkOrder.id == critical).values(status="resolved")
+        )
+    assert await facility.orders.project(request) == first
+    next_state = await facility.orders.project(
+        request.model_copy(update={"request_id": uuid4()})
+    )
+    assert (next_state.state, next_state.version, next_state.changed) == (
+        "urgent",
+        2,
+        True,
+    )
+    async with facility.transactions.sessions.begin() as session:
+        await session.execute(
+            update(WorkOrder)
+            .where(WorkOrder.id.in_([urgent, lower]))
+            .values(status="resolved")
+        )
+    clear = await facility.orders.project(
+        request.model_copy(update={"request_id": uuid4()})
+    )
+    assert (clear.state, clear.version, clear.changed) == ("clear", 3, True)
+
+
+@pytest.mark.parametrize(
+    ("fields", "outcome"),
+    [
+        ({"status": "open", "ack_due_at": NOW + timedelta(microseconds=1)}, "not_due"),
+        ({"status": "open", "ack_due_at": NOW}, "escalated"),
+        ({"status": "assigned", "ack_due_at": NOW - timedelta(seconds=1)}, "escalated"),
+        ({"status": "acknowledged", "acknowledged_at": NOW}, "acknowledged"),
+        ({"status": "open", "acknowledged_at": NOW}, "acknowledged"),
+        ({"status": "resolved", "escalated_at": NOW}, "closed"),
+        ({"issued_at": None, "status": "reported"}, "closed"),
+        ({"priority": "P2"}, "not_p1"),
+        ({"priority": "P3"}, "not_p1"),
+    ],
+)
+async def test_escalation_eligibility(facility, fields, outcome):
+    order_id = await facility.issued(**fields)
+    async with Client(facility.server) as client:
+        result = await call(client, "escalate_sla", command(order_id))
+    assert result.outcome == outcome
+    assert result.escalated_at == (NOW if outcome == "escalated" else None)
+    async with facility.transactions.sessions() as session:
+        count = await session.scalar(
+            select(func.count())
+            .select_from(AgentTrace)
+            .where(AgentTrace.event == SLA_ESCALATED_EVENT)
+        )
+        assert count == int(outcome == "escalated")
+
+
+async def test_concurrent_escalation_with_retry_and_fresh_keys(facility):
+    order_id = await facility.issued()
+    first = EscalateSlaIn(work_order_id=order_id, request_id=uuid4())
+    second = first.model_copy(update={"request_id": uuid4()})
+    results = await asyncio.gather(
+        facility.orders.escalate(first),
+        facility.orders.escalate(first),
+        facility.orders.escalate(second),
+    )
+    assert results[0] == results[1]
+    assert {result.outcome for result in results} == {"escalated", "already_escalated"}
+    assert {result.escalated_at for result in results} == {NOW}
+    async with facility.transactions.sessions() as session:
+        events = list(await session.scalars(select(AgentTrace.event)))
+        assert events.count(SLA_ESCALATED_EVENT) == 1
+        assert events.count("tool.escalate_sla") == 2
+        assert (await session.get(Zone, facility.zone_id)).projection_dirty
+
+
+async def test_pending_escalation_rechecks_acknowledgement_after_lock(facility):
+    order_id = await facility.issued()
+    async with facility.transactions.write() as session:
+        _, order = await facility.transactions.lock_order(session, order_id)
+        task = asyncio.create_task(
+            facility.orders.escalate(
+                EscalateSlaIn(work_order_id=order_id, request_id=uuid4())
+            )
+        )
+        await asyncio.sleep(0)
+        order.status = "acknowledged"
+        order.acknowledged_at = NOW
+    outcome = await task
+    assert outcome.outcome == "acknowledged"
+    async with facility.transactions.sessions() as session:
+        assert (await session.get(WorkOrder, order_id)).escalated_at is None
+        events = list(await session.scalars(select(AgentTrace.event)))
+        assert SLA_ESCALATED_EVENT not in events
+
+
+async def test_fresh_sla_request_reevaluates_deadline(facility, monkeypatch):
+    deadline = NOW + timedelta(seconds=1)
+    order_id = await facility.issued(ack_due_at=deadline)
+    request = EscalateSlaIn(work_order_id=order_id, request_id=uuid4())
+    assert (await facility.orders.escalate(request)).outcome == "not_due"
+
+    async def clock(_session):
+        return deadline
+
+    monkeypatch.setattr(facility.transactions, "now", clock)
+    assert (await facility.orders.escalate(request)).outcome == "not_due"
+    fresh = await facility.orders.escalate(
+        request.model_copy(update={"request_id": uuid4()})
+    )
+    assert (fresh.outcome, fresh.escalated_at) == ("escalated", deadline)
+
+
+async def test_failed_receipt_rolls_back_escalation(facility):
+    order_id = await facility.issued()
+    async with facility.engine.begin() as connection:
+        await connection.execute(
+            text("""
+            CREATE TRIGGER fail_receipt BEFORE INSERT ON agent_traces
+            WHEN NEW.event = 'tool.escalate_sla'
+            BEGIN SELECT RAISE(ABORT, 'test receipt failure'); END
+        """)
+        )
+    request = command(order_id)
+    async with Client(facility.server) as client:
+        await error(
+            client, "escalate_sla", {"request": request}, "TEMPORARY_UNAVAILABLE"
+        )
+        async with facility.transactions.sessions() as session:
+            assert (await session.get(WorkOrder, order_id)).escalated_at is None
+            assert not (await session.get(Zone, facility.zone_id)).projection_dirty
+            assert (
+                await session.scalar(select(func.count()).select_from(AgentTrace)) == 0
+            )
+        async with facility.engine.begin() as connection:
+            await connection.execute(text("DROP TRIGGER fail_receipt"))
+        assert (await call(client, "escalate_sla", request)).outcome == "escalated"

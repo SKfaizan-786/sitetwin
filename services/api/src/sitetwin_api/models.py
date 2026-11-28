@@ -1,178 +1,23 @@
-from datetime import datetime
-from typing import ClassVar
-from uuid import UUID
+"""Schema mappings used by API-owned migrations and ingestion."""
 
-from pgvector.sqlalchemy import Vector
-from sqlalchemy import (
-    BigInteger,
-    CheckConstraint,
-    ForeignKey,
-    Identity,
-    Index,
-    Text,
-    UniqueConstraint,
-    func,
-    text,
+from sitetwin_facility_db.models import (
+    DOMAINS,
+    EMBEDDING_DIMENSIONS,
+    AgentTrace,
+    Base,
+    SopChunk,
+    Technician,
+    WorkOrder,
+    Zone,
 )
-from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
-from sqlalchemy.types import DateTime, TypeEngine
 
-EMBEDDING_DIMENSIONS = 1536
-DOMAINS = ("electrical_motor", "plumbing", "hvac_ac", "civil_safety")
-
-
-class Base(DeclarativeBase):
-    type_annotation_map: ClassVar[dict[type, TypeEngine]] = {
-        str: Text(),
-        datetime: DateTime(timezone=True),
-    }
-
-
-class SopChunk(Base):
-    __tablename__ = "sop_chunks"
-    __table_args__ = (
-        UniqueConstraint(
-            "sop_key", "version", "section_anchor", "chunk_index", name="uq_sop_chunk"
-        ),
-        CheckConstraint(f"domain IN {DOMAINS}", name="ck_sop_domain"),
-        CheckConstraint("chunk_index >= 0", name="ck_sop_chunk_index"),
-        Index("ix_sop_domain_active", "domain", "active"),
-    )
-
-    id: Mapped[UUID] = mapped_column(primary_key=True)
-    sop_key: Mapped[str]
-    version: Mapped[str]
-    domain: Mapped[str]
-    source_path: Mapped[str]
-    section_anchor: Mapped[str]
-    chunk_index: Mapped[int]
-    body: Mapped[str]
-    embedding: Mapped[list[float]] = mapped_column(Vector(EMBEDDING_DIMENSIONS))
-    embedding_model: Mapped[str]
-    active: Mapped[bool] = mapped_column(server_default=text("true"))
-    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
-
-
-class Zone(Base):
-    __tablename__ = "zones"
-    __table_args__ = (
-        UniqueConstraint(
-            "building_code", "floor_code", "zone_code", name="uq_zone_location"
-        ),
-        UniqueConstraint(
-            "building_code", "floor_code", "svg_element_id", name="uq_zone_svg"
-        ),
-        CheckConstraint(
-            "view_state IN ('clear', 'routine', 'urgent', 'critical', 'escalated')",
-            name="ck_zone_state",
-        ),
-        CheckConstraint("view_version >= 0", name="ck_zone_version"),
-        Index("ix_zone_dirty", "id", postgresql_where=text("projection_dirty")),
-    )
-
-    id: Mapped[UUID] = mapped_column(primary_key=True)
-    building_code: Mapped[str]
-    floor_code: Mapped[str]
-    zone_code: Mapped[str]
-    label: Mapped[str]
-    svg_element_id: Mapped[str]
-    view_state: Mapped[str] = mapped_column(server_default="clear")
-    view_version: Mapped[int] = mapped_column(BigInteger, server_default="0")
-    projection_dirty: Mapped[bool] = mapped_column(server_default=text("false"))
-    updated_at: Mapped[datetime] = mapped_column(server_default=func.now())
-
-
-class Technician(Base):
-    __tablename__ = "technicians"
-    __table_args__ = (
-        CheckConstraint(f"trade IN {DOMAINS}", name="ck_technician_trade"),
-        Index("ix_technician_dispatch", "trade", "active", "on_duty", "id"),
-    )
-
-    id: Mapped[UUID] = mapped_column(primary_key=True)
-    display_name: Mapped[str]
-    trade: Mapped[str]
-    active: Mapped[bool] = mapped_column(server_default=text("true"))
-    on_duty: Mapped[bool] = mapped_column(server_default=text("true"))
-
-
-class WorkOrder(Base):
-    __tablename__ = "work_orders"
-    __table_args__ = (
-        CheckConstraint(
-            "status IN ('reported', 'needs_retake', 'needs_review', 'open', 'assigned',"
-            " 'acknowledged', 'resolved', 'dismissed')",
-            name="ck_work_order_status",
-        ),
-        CheckConstraint(f"domain IN {DOMAINS}", name="ck_work_order_domain"),
-        CheckConstraint(
-            "priority IN ('P1', 'P2', 'P3')", name="ck_work_order_priority"
-        ),
-        CheckConstraint(
-            "evidence_revision >= 0", name="ck_work_order_evidence_revision"
-        ),
-        CheckConstraint(
-            "issued_at IS NULL OR (priority IS NOT NULL AND ack_due_at IS NOT NULL)",
-            name="ck_work_order_issued_fields",
-        ),
-        Index("ix_work_order_zone_status", "zone_id", "status"),
-        Index("ix_work_order_intake", "status", "run_lease_until"),
-        Index(
-            "ix_work_order_due_p1",
-            "ack_due_at",
-            "id",
-            postgresql_where=text(
-                "issued_at IS NOT NULL AND acknowledged_at IS NULL AND escalated_at IS NULL"
-                " AND priority = 'P1' AND status IN ('open', 'assigned')"
-            ),
-        ),
-    )
-
-    id: Mapped[UUID] = mapped_column(primary_key=True)
-    zone_id: Mapped[UUID] = mapped_column(ForeignKey("zones.id"))
-    reporter_ref: Mapped[str]
-    evidence_revision: Mapped[int] = mapped_column(server_default="0")
-    evidence: Mapped[dict] = mapped_column(JSONB)
-    run_id: Mapped[UUID | None]
-    run_lease_until: Mapped[datetime | None]
-    status: Mapped[str] = mapped_column(server_default="reported")
-    domain: Mapped[str | None]
-    priority: Mapped[str | None]
-    assessment: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
-    parts: Mapped[list] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
-    dispatch_ready: Mapped[bool] = mapped_column(server_default=text("false"))
-    technician_id: Mapped[UUID | None] = mapped_column(ForeignKey("technicians.id"))
-    triaged_at: Mapped[datetime | None]
-    issued_at: Mapped[datetime | None]
-    ack_due_at: Mapped[datetime | None]
-    acknowledged_at: Mapped[datetime | None]
-    escalated_at: Mapped[datetime | None]
-    reported_at: Mapped[datetime] = mapped_column(server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(server_default=func.now())
-
-
-class AgentTrace(Base):
-    __tablename__ = "agent_traces"
-    __table_args__ = (
-        Index("ix_trace_incident_id", "incident_id", "id"),
-        Index("ix_trace_run_event", "incident_id", "run_id", "event"),
-        Index(
-            "uq_trace_idempotency",
-            "incident_id",
-            "event",
-            "idempotency_key",
-            unique=True,
-            postgresql_where=text("idempotency_key IS NOT NULL"),
-        ),
-    )
-
-    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
-    incident_id: Mapped[UUID] = mapped_column(ForeignKey("work_orders.id"))
-    run_id: Mapped[UUID | None]
-    event: Mapped[str]
-    tool_name: Mapped[str | None]
-    idempotency_key: Mapped[UUID | None]
-    request_hash: Mapped[str | None]
-    details: Mapped[dict] = mapped_column(JSONB)
-    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+__all__ = [
+    "DOMAINS",
+    "EMBEDDING_DIMENSIONS",
+    "AgentTrace",
+    "Base",
+    "SopChunk",
+    "Technician",
+    "WorkOrder",
+    "Zone",
+]
