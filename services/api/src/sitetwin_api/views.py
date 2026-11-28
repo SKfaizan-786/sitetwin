@@ -25,6 +25,12 @@ Status = Literal[
 ]
 
 
+def zone_confirmation_required(order: WorkOrder) -> bool:
+    return order.evidence.get("gps_status") == "mismatch" and not order.evidence.get(
+        "zone_confirmed"
+    )
+
+
 class ReportView(BaseModel):
     incident_id: UUID
     evidence_revision: int
@@ -54,10 +60,7 @@ class ReportView(BaseModel):
             priority=order.priority,
             branch=branch,
             reason=summary.get("reason"),
-            zone_confirmation_required=(
-                order.evidence.get("gps_status") == "mismatch"
-                and not order.evidence.get("zone_confirmed")
-            ),
+            zone_confirmation_required=zone_confirmation_required(order),
         )
 
 
@@ -99,6 +102,7 @@ class IncidentView(BaseModel):
 
 class OrderView(IncidentView):
     zone_id: UUID
+    zone_confirmation_required: bool
     domain: Domain | None
     technician_id: UUID | None
     reported_at: datetime
@@ -117,6 +121,7 @@ class OrderView(IncidentView):
             order,
             now,
             zone_id=order.zone_id,
+            zone_confirmation_required=zone_confirmation_required(order),
             domain=order.domain,
             technician_id=order.technician_id,
             dispatch_ready=order.dispatch_ready,

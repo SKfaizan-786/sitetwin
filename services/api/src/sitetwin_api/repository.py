@@ -11,7 +11,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from sitetwin_api.assessment import DecisionSummary
-from sitetwin_api.intake import Evidence, PhotoStore, PreparedReport
+from sitetwin_api.intake import Evidence, PhotoStore, PreparedReport, ZoneTag
 from sitetwin_api.settings import Principal
 from sitetwin_contracts.decisions import (
     APPROVED_DECISION_EVENT,
@@ -166,6 +166,50 @@ class Repository:
                         "photo_issue": evidence.photo_issue,
                         "has_acoustic_profile": evidence.acoustic_profile is not None,
                         "gps_status": evidence.gps_status,
+                    },
+                )
+            )
+            return run
+
+    async def confirm_zone(
+        self, incident_id: UUID, tag: ZoneTag, principal: Principal
+    ) -> Run | None:
+        async with self.write() as session:
+            zone, order = await self.lock_order(session, incident_id)
+            if principal.role != "manager" and order.reporter_ref != principal.subject:
+                raise MissingRecord
+            if tag != ZoneTag.model_validate(zone, from_attributes=True):
+                raise StateConflict
+            summary = (order.assessment or {}).get("summary", {})
+            if order.evidence.get("gps_status") != "mismatch":
+                raise StateConflict
+            now = await self.now(session)
+            if order.evidence.get("zone_confirmed"):
+                return self.claim_locked(order, zone, now)
+            if (
+                order.status != "needs_review"
+                or summary.get("reason") != "zone_confirmation_required"
+            ):
+                raise StateConflict
+
+            # Keep the intake receipt immutable and let the new evidence revision
+            # fence off stale runs and replays of the original capture.
+            order.evidence = {**order.evidence, "zone_confirmed": True}
+            order.evidence_revision += 1
+            order.status = "reported"
+            order.assessment = None
+            order.triaged_at = None
+            order.updated_at = now
+            run = self.claim_locked(order, zone, now)
+            session.add(
+                AgentTrace(
+                    incident_id=incident_id,
+                    run_id=run.run_id,
+                    event="zone.confirmed",
+                    details={
+                        "zone_id": str(zone.id),
+                        "role": principal.role,
+                        "evidence_revision": run.revision,
                     },
                 )
             )

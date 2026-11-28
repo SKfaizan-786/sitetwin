@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from sitetwin_api.assessment import build_agent, configured_model
 from sitetwin_api.auth import ReportRateLimiter, allow
-from sitetwin_api.intake import JSONReport, PhotoStore, parse_report, prepare
+from sitetwin_api.intake import JSONReport, PhotoStore, ZoneTag, parse_report, prepare
 from sitetwin_api.mcp_client import FacilityClient, ToolFailure
 from sitetwin_api.pipeline import Pipeline
 from sitetwin_api.repository import MissingRecord, Repository, StateConflict
@@ -173,6 +173,33 @@ def create_app(
                 # The durable draft or issued order can be recovered by the worker.
                 logger.warning("Report pipeline paused after an MCP failure")
         result = await views.report(fields.incident_id)
+        if result.status == "reported":
+            response.status_code = 202
+        return result
+
+    @app.post(
+        "/api/v1/incidents/{incident_id}/confirm-zone",
+        tags=["Incidents"],
+        responses={
+            202: {"model": ReportView, "description": "Accepted and processing"},
+            404: {"description": "Incident unavailable to this reporter"},
+            409: {"description": "Incident or zone cannot be confirmed"},
+        },
+    )
+    async def confirm_zone(
+        incident_id: UUID,
+        tag: ZoneTag,
+        response: Response,
+        principal: Reporter,
+    ) -> ReportView:
+        """Confirm the recorded indoor tag as the original reporter or a manager."""
+        run = await pipeline.repo.confirm_zone(incident_id, tag, principal)
+        if run:
+            try:
+                await pipeline.resume(run)
+            except ToolFailure:
+                logger.warning("Confirmed report pipeline paused after an MCP failure")
+        result = await views.report(incident_id)
         if result.status == "reported":
             response.status_code = 202
         return result

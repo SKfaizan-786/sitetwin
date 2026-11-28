@@ -260,7 +260,7 @@ async def live(db, tmp_path):
                 session_secret="synthetic-receipt-secret",
                 auth_tokens={
                     f"synthetic-{role}-token": {"role": role, "subject": role}
-                    for role in ("resident", "manager", "internal")
+                    for role in ("resident", "guard", "manager", "internal")
                 }
                 | {
                     "synthetic-technician-token": {
@@ -614,6 +614,92 @@ async def test_autonomous_worker_escalates_with_no_dashboard(live, db, photo):
                 if order.escalated_at is not None:
                     break
             await asyncio.sleep(0.05)
+
+
+@pytest.mark.parametrize(
+    ("priority", "role", "severity"),
+    [
+        ("P2", "resident", "urgent"),
+        ("P3", "manager", "routine"),
+    ],
+)
+async def test_confirm_zone_resumes_existing_incident(
+    live, photo, priority, role, severity
+):
+    client, model, _, technician_id, _ = live
+    model.mode = priority
+    data = fields()
+    incident = data.pop("incident_id")
+    payload = json_report(
+        data | {"incident_id": incident, "gps": GPS | {"lat": GPS["lat"] + 0.1}},
+        photo,
+    )
+    reporter = auth("resident")
+    original = await client.post(REPORTS, json=payload, headers=reporter)
+    assert original.json()["status"] == "needs_review"
+    assert original.json()["zone_confirmation_required"]
+    original_revision = original.json()["evidence_revision"]
+    tampered = payload | {"zone_confirmed": True}
+    assert (
+        await client.post(REPORTS, json=tampered, headers=reporter)
+    ).status_code == 409
+
+    path = f"/api/v1/incidents/{incident}/confirm-zone"
+    assert (
+        await client.post(path, json=data, headers=auth("guard"))
+    ).status_code == 404
+    assert (
+        await client.post(path, json=data, headers=auth("technician"))
+    ).status_code == 403
+    wrong_tag = data | {"zone_code": "different-zone"}
+    assert (
+        await client.post(path, json=wrong_tag, headers=auth(role))
+    ).status_code == 409
+
+    async with client.stream("GET", STREAM, headers=auth("manager")) as stream:
+        lines = stream.aiter_lines()
+        snapshot = await next_event(lines, "snapshot")
+        assert snapshot["work_orders"][0]["zone_confirmation_required"]
+        confirmations = await asyncio.gather(
+            *(client.post(path, json=data, headers=auth(role)) for _ in range(2))
+        )
+        assert sorted(reply.status_code for reply in confirmations) in (
+            [200, 200],
+            [200, 202],
+        )
+        update_event = await next_event(
+            lines, "work_order", matches=lambda row: row["status"] == "assigned"
+        )
+        assert update_event["id"] == incident
+        assert not update_event["zone_confirmation_required"]
+        assert update_event["technician_id"] == str(technician_id)
+        zone = await next_event(
+            lines, "zone", matches=lambda row: row["view_state"] == severity
+        )
+        assert zone["active_incidents"][0]["id"] == incident
+
+    replayed = (await client.post(path, json=data, headers=auth(role))).json()
+    assert replayed["status"] == "assigned" and replayed["priority"] == priority
+    assert replayed["evidence_revision"] == original_revision + 1
+    assert (
+        await client.post(REPORTS, json=payload, headers=reporter)
+    ).json() == replayed
+    assert (
+        await client.post(REPORTS, json=tampered, headers=reporter)
+    ).status_code == 409
+    traces = await get_traces(client, incident)
+    events = [row["event"] for row in traces]
+    assert events.count("zone.confirmed") == events.count("tool.create_work_order") == 1
+    confirmation = next(row for row in traces if row["event"] == "zone.confirmed")
+    resumed_events = [
+        row["event"] for row in traces if row["run_id"] == confirmation["run_id"]
+    ]
+    assert resumed_events[0] == "zone.confirmed"
+    assert {
+        "tool.search_facility_sops",
+        "tool.assign_technician",
+        "tool.update_digital_twin",
+    } <= set(resumed_events)
 
 
 async def test_capture_guardrails(live, photo):

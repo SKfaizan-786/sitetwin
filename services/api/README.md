@@ -43,6 +43,7 @@ The API worker sweeps for due P1s every `SLA_POLL_SECONDS` and resumes interrupt
 | --- | --- | --- |
 | `GET /health` | Public | Checks database and authenticated MCP connectivity. Returns 503 when either is unavailable. |
 | `POST /api/v1/reports` | Resident, guard, or manager | Accepts new reports and retakes. Returns the stored status, decision branch, and whether zone confirmation is needed. A durable report still processing returns 202. |
+| `POST /api/v1/incidents/{incident_id}/confirm-zone` | Original reporter or manager | Confirms the recorded indoor tag and resumes triage for a report held by a GPS mismatch. |
 | `GET /api/v1/twin/zones` | Manager | Lists zones with projection state, active incidents, UTC deadlines, and the server clock. |
 | `GET /api/v1/twin/stream` | Manager | Streams a current snapshot and subsequent order, zone, and escalation changes. |
 | `GET /api/v1/work-orders` | Manager or technician | Lists manager-visible reports and work orders or the technician's assigned orders. Supports `limit` and `offset`. |
@@ -57,6 +58,10 @@ Send `Authorization: Bearer <token>`. Generate a fresh `incident_id` (UUID) and 
 In JSON, `photo` contains plain base64 of JPEG, PNG, or WebP bytes. In multipart, use the same field names with `photo` as a file part and encode nested `gps` and `acoustic_profile` as JSON strings. The photo limit is 5 MiB. Missing or unusable photos can still accompany an immediate-danger report. `immediate_danger` accepts `smoke_at_motor`, `smoke_at_air_handler`, `flooding_near_electrical`, or `falling_material`.
 
 Omit `acoustic_profile` or `gps` when permission is declined. The acoustic profile contains `duration_seconds`, `rms_dbfs`, `dominant_frequency_hz`, `spectral_centroid_hz`, and `clipping_ratio`. GPS takes `lat` and `lng`. Set `SITE_LATITUDE`, `SITE_LONGITUDE`, and optionally `SITE_RADIUS_METERS` to compare GPS against the site. On mismatch, the submitter can confirm the indoor tag with `zone_confirmed=true` before submitting. Only the corroboration result is stored. The API strips photo metadata before retention and model calls.
+
+### Confirm a zone
+
+If a report is held in `needs_review` with reason `zone_confirmation_required`, send its recorded `building_code`, `floor_code`, and `zone_code` as JSON to the confirmation endpoint. A successful confirmation reuses the saved evidence and creates one new triage run. Repeating the confirmation returns the current report status. A response of 202 means triage is in progress. The original submission keeps its original replay hash.
 
 ### Subscribe to changes
 

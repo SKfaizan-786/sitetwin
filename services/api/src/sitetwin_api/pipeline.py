@@ -47,6 +47,12 @@ class Pipeline:
         self.mcp = mcp
         self.agent = agent
 
+    async def resume(self, run: Run) -> None:
+        photo = await asyncio.to_thread(self.repo.photos.get, run.evidence.photo_key)
+        if photo is None and run.evidence.photo_issue is None:
+            run.evidence.photo_issue = "missing_photo"
+        await self.triage(run, photo)
+
     async def tool(
         self,
         incident_id: UUID,

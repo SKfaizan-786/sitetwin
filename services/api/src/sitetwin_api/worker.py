@@ -46,11 +46,8 @@ async def recover(pipeline: Pipeline) -> None:
         run = await repo.claim_pending(incident_id)
         if run is None:
             continue
-        photo = await asyncio.to_thread(repo.photos.get, run.evidence.photo_key)
-        if photo is None and run.evidence.photo_issue is None:
-            run.evidence.photo_issue = "missing_photo"
         try:
-            await pipeline.triage(run, photo)
+            await pipeline.resume(run)
         except ToolFailure:
             pass
     await asyncio.to_thread(repo.photos.expire)
