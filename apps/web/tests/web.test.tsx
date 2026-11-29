@@ -1,0 +1,220 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Intake } from "@/components/intake";
+import { OrderActions } from "@/components/orders";
+import { FloorPlan } from "@/components/floor-plan";
+import { acousticFeatures, captureAudio, captureGps } from "@/lib/audio";
+import type { WorkOrder } from "@/lib/contracts";
+import { allowed } from "@/lib/proxy-policy";
+import { parseFrame, useTwin } from "@/lib/twin-store";
+import { zoneSeeds } from "@/lib/zones";
+
+const request = vi.fn<typeof fetch>();
+const zone = zoneSeeds[0];
+const incidentId = "529da93c-6b00-4677-b038-38cd654863f4";
+const order: WorkOrder = {
+  id: incidentId, status: "needs_review", priority: null, ack_due_at: null,
+  acknowledged_at: null, escalated_at: null, sla_state: "inactive",
+  zone_id: zone.id, domain: null, technician_id: null, zone_confirmation_required: true,
+  reported_at: "2026-11-29T10:00:00Z", issued_at: null, updated_at: "2026-11-29T10:00:00Z",
+  dispatch_ready: false, immediate_danger: null, parts: [], part_disposition: null,
+  assessment: {reason: "zone_confirmation_required", citations: [], observations: [], confidence: null},
+};
+
+beforeEach(() => {
+  useTwin.getState().reset();
+  request.mockReset();
+  vi.stubGlobal("fetch", request);
+  vi.stubGlobal("AudioContext", class {
+    resume() { return Promise.resolve(); }
+    close() { return Promise.resolve(); }
+  });
+  vi.stubGlobal("URL", class extends URL {
+    static createObjectURL() { return "blob:http://localhost/test"; }
+    static revokeObjectURL() {}
+  });
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  Reflect.deleteProperty(navigator, "geolocation");
+  Reflect.deleteProperty(navigator, "mediaDevices");
+});
+
+function denySensors() {
+  Object.defineProperty(navigator, "geolocation", {configurable: true, value: {
+    getCurrentPosition: (_: unknown, fail: (error: {code: number}) => void) => fail({code: 1}),
+  }});
+  Object.defineProperty(navigator, "mediaDevices", {configurable: true, value: {
+    getUserMedia: vi.fn().mockRejectedValue(new DOMException("Denied", "NotAllowedError")),
+  }});
+}
+
+describe("phone evidence", () => {
+  it.each([44100, 48000])("extracts Hann FFT features from 440 Hz at %i Hz", (rate) => {
+    const tone = Float32Array.from({length: rate * 3}, (_, i) => 0.5 * Math.sin(2 * Math.PI * 440 * i / rate));
+    const metrics = acousticFeatures(tone, rate);
+    expect(metrics.profile.duration_seconds).toBe(3);
+    expect(Math.abs(metrics.profile.dominant_frequency_hz! - 440)).toBeLessThan(5);
+    expect(Math.abs(metrics.profile.spectral_centroid_hz! - 440)).toBeLessThan(5);
+    expect(metrics.profile.rms_dbfs).toBeCloseTo(-9.03, 1);
+    expect(metrics.peakDb).toBeCloseTo(-6.02, 1);
+    expect(metrics.bands[1]).toBeGreaterThan(.99);
+    expect(metrics.pattern).toBe("Steady");
+  });
+
+  it("reports bounded silence and raw clipping", () => {
+    const silence = acousticFeatures(new Float32Array(48000), 16000);
+    expect(silence.profile.rms_dbfs).toBe(-120);
+    expect(silence.profile.dominant_frequency_hz).toBeNull();
+    expect(silence.profile.spectral_centroid_hz).toBeNull();
+    const clipped = new Float32Array(48000);
+    clipped[0] = 1; clipped[1] = -1;
+    expect(acousticFeatures(clipped, 16000).profile.clipping_ratio).toBe(2 / 48000);
+  });
+
+  it("returns no capture when permission is denied", async () => {
+    denySensors();
+    expect(await captureGps()).toBeNull();
+    expect(await captureAudio(vi.fn(), new AbortController().signal)).toBeNull();
+  });
+
+  it("submits multipart evidence with the seeded tag when mic and GPS are declined", async () => {
+    denySensors();
+    request.mockResolvedValueOnce(Response.json({
+      incident_id: incidentId, evidence_revision: 0, status: "needs_review", branch: "manager_review",
+      reason: "assessment_unavailable", zone_confirmation_required: false, priority: null,
+    }));
+    render(<Intake/>);
+    fireEvent.click(screen.getByRole("button", {name: "Record 3 seconds"}));
+    fireEvent.click(screen.getByRole("button", {name: "Use device location"}));
+    await screen.findByText(/continue without audio/);
+    await screen.findByText(/Location unavailable/);
+    fireEvent.change(screen.getByLabelText("Upload evidence file"), {
+      target: {files: [new File(["synthetic evidence"], "evidence.png", {type: "image/png"})]},
+    });
+    fireEvent.change(screen.getByLabelText("Floor"), {target: {value: zone.floor_code}});
+    fireEvent.change(screen.getByLabelText("Zone", {exact: true}), {target: {value: zone.id}});
+    fireEvent.click(screen.getByRole("button", {name: "Submit report"}));
+    await screen.findByText("Report received");
+    const [url, init] = request.mock.calls[0];
+    const body = init?.body as FormData;
+    expect(url).toBe("/api/backend/reports");
+    expect(init?.method).toBe("POST");
+    expect(body.get("building_code")).toBe("demo");
+    expect(body.get("floor_code")).toBe("B");
+    expect(body.get("zone_code")).toBe("pump-room");
+    expect((body.get("photo") as File).name).toBe("evidence.png");
+    expect(body.has("gps")).toBe(false);
+    expect(body.has("acoustic_profile")).toBe(false);
+  });
+
+  it("loads a sample image and submits its exact backend acoustic profile", async () => {
+    request.mockResolvedValueOnce(new Response("fixture image", {headers: {"Content-Type": "image/jpeg"}}))
+      .mockResolvedValueOnce(Response.json({
+        incident_id: incidentId, status: "reported", priority: null, reason: null,
+        branch: "processing", zone_confirmation_required: false, evidence_revision: 0,
+      }));
+    render(<Intake/>);
+    fireEvent.click(screen.getByRole("button", {name: "Plumbing"}));
+    await screen.findByText("Synthetic acoustic profile loaded");
+    fireEvent.click(screen.getByRole("button", {name: "Submit report"}));
+    await screen.findByText("Report received");
+    const [path, init] = request.mock.calls[1];
+    expect(path).toBe("/api/backend/reports");
+    const body = init?.body as FormData;
+    expect(body.get("zone_code")).toBe("water-tank");
+    expect((body.get("photo") as File).name).toBe("plumbing.jpg");
+    expect(Object.keys(JSON.parse(String(body.get("acoustic_profile")))).sort()).toEqual([
+      "clipping_ratio", "dominant_frequency_hz", "duration_seconds", "rms_dbfs", "spectral_centroid_hz",
+    ]);
+  });
+});
+
+describe("live digital twin", () => {
+  it("renders state, incident count and keyboard selection for all seven zones", () => {
+    const select = vi.fn();
+    render(<FloorPlan zones={[{...zone, view_state: "critical", active_incidents: [order]}]} onSelect={select}/>);
+    expect(screen.getAllByRole("button")).toHaveLength(7);
+    const room = screen.getByRole("button", {name: /Basement Pump Room · Critical/});
+    expect(room.id).toBe(zone.svg_element_id);
+    expect(room.classList.contains("state-critical")).toBe(true);
+    expect(within(room).getByText("1")).toBeTruthy();
+    fireEvent.keyDown(room, {key: "Enter"});
+    expect(select).toHaveBeenCalledWith(zone.id);
+  });
+
+  it("applies SSE deltas and replaces dismissed orders on a new snapshot", () => {
+    function apply(type: string, data: unknown) {
+      const event = parseFrame("event: " + type + "\r\ndata: " + JSON.stringify(data));
+      if (!event) throw new Error("Expected an SSE event");
+      useTwin.getState().apply(event);
+    }
+    const snapshot = {zones: [zone], work_orders: [order], server_time: "2026-11-29T10:00:00Z"};
+    apply("snapshot", snapshot);
+    apply("zone", {...zone, view_state: "urgent"});
+    apply("work_order", {...order, priority: "P2", status: "assigned"});
+    apply("escalation", {...order, priority: "P1", sla_state: "escalated"});
+    expect(useTwin.getState().zones[0].view_state).toBe("urgent");
+    expect(useTwin.getState().orders[0].sla_state).toBe("escalated");
+    expect(useTwin.getState().connection).toBe("live");
+    apply("snapshot", {...snapshot, work_orders: []});
+    expect(useTwin.getState().orders).toEqual([]);
+    expect(parseFrame(": keep-alive")).toBeNull();
+  });
+});
+
+describe("manager and technician actions", () => {
+  it("calls confirmation, rerun, and dismissal with the backend's exact payloads", async () => {
+    request.mockImplementation(async () => Response.json({}));
+    render(<OrderActions order={order} tag={zone} role="manager"/>);
+    fireEvent.click(screen.getByRole("button", {name: "Confirm Zone"}));
+    await screen.findByText("Zone confirmation recorded.");
+    expect(request.mock.calls[0][0]).toBe("/api/backend/incidents/" + incidentId + "/confirm-zone");
+    expect(JSON.parse(String(request.mock.calls[0][1]?.body))).toEqual({
+      building_code: "demo", floor_code: "B", zone_code: "pump-room",
+    });
+    fireEvent.click(screen.getByRole("button", {name: "Rerun Review"}));
+    await screen.findByText("Triage rerun accepted.");
+    fireEvent.click(screen.getByRole("button", {name: "Dismiss Review"}));
+    fireEvent.click(screen.getByRole("button", {name: "Confirm dismissal"}));
+    await screen.findByText("Incident closed.");
+    const calls = request.mock.calls.slice(1);
+    expect(calls.map(([path]) => path)).toEqual(Array(2).fill("/api/backend/incidents/" + incidentId + "/review"));
+    const bodies = calls.map(([, init]) => JSON.parse(String(init?.body)));
+    expect(bodies.map(({action}) => action)).toEqual(["rerun", "dismiss"]);
+    expect(bodies[0].request_id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(bodies[0].request_id).not.toBe(bodies[1].request_id);
+  });
+
+  it("allows a technician to acknowledge without exposing manager controls", async () => {
+    request.mockResolvedValueOnce(Response.json({...order, status: "acknowledged"}));
+    render(<OrderActions order={{...order, status: "assigned", issued_at: order.reported_at}} tag={zone} role="technician"/>);
+    expect(screen.queryByRole("button", {name: "Resolve"})).toBeNull();
+    fireEvent.click(screen.getByRole("button", {name: "Acknowledge"}));
+    await waitFor(() => expect(request).toHaveBeenCalledWith("/api/backend/work-orders/" + incidentId + "/acknowledge", expect.objectContaining({method: "POST"})));
+  });
+
+  it("lets a manager rerun an ungrounded held P1 or resolve an issued order", async () => {
+    request.mockResolvedValueOnce(Response.json({...order, status: "resolved"}));
+    render(<OrderActions order={{
+      ...order, status: "open", priority: "P1", issued_at: order.reported_at,
+      zone_confirmation_required: false, assessment: {...order.assessment!, reason: "sop_unavailable"},
+    }} role="manager"/>);
+    expect(screen.getByRole("button", {name: "Rerun Review"})).toBeTruthy();
+    expect(screen.queryByRole("button", {name: "Dismiss Review"})).toBeNull();
+    fireEvent.click(screen.getByRole("button", {name: "Resolve"}));
+    fireEvent.click(screen.getByRole("button", {name: "Confirm resolution"}));
+    await screen.findByText("Incident closed.");
+    expect(JSON.parse(String(request.mock.calls[0][1]?.body)).action).toBe("resolve");
+  });
+
+  it("keeps internal, unknown, and manager-only routes outside other roles", () => {
+    expect(allowed("manager", "GET", "twin/stream")).toBe(true);
+    expect(allowed("manager", "POST", "sla/sweep")).toBe(false);
+    expect(allowed("technician", "POST", "incidents/" + incidentId + "/review")).toBe(false);
+    expect(allowed("resident", "GET", "incidents/" + incidentId + "/traces")).toBe(false);
+    expect(allowed("guard", "POST", "reports")).toBe(true);
+    expect(allowed("manager", "GET", "../health")).toBe(false);
+  });
+});

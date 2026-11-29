@@ -187,7 +187,9 @@ def normalize_photo(raw: bytes | None) -> tuple[bytes | None, PhotoIssue | None]
         return None, "missing_photo"
     try:
         with Image.open(BytesIO(raw), formats=PHOTO_FORMATS) as opened:
-            if opened.width * opened.height > MAX_IMAGE_PIXELS or opened.is_animated:
+            if opened.width * opened.height > MAX_IMAGE_PIXELS or getattr(
+                opened, "is_animated", False
+            ):
                 return None, "unreadable_photo"
             image = ImageOps.exif_transpose(opened).convert("RGB")
         image.thumbnail((1600, 1600))

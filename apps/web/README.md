@@ -1,0 +1,37 @@
+# SiteTwin web app
+
+Run the [FastAPI and MCP setup](../../services/api/README.md) first so the API can retrieve SOPs and use the seven seeded zones.
+
+From the repository root:
+
+```sh
+pnpm install --frozen-lockfile
+pnpm --dir apps/web dev
+```
+
+Create `apps/web/.env.local` with the following server-only settings.
+
+| Variable | Value |
+| --- | --- |
+| `SITETWIN_API_URL` | FastAPI origin. Defaults to `http://127.0.0.1:8000`. |
+| `WEB_DEMO_ENABLED` | Set to `true` for an isolated local or judge demo. Visitors to an enabled instance can select any configured demo role. |
+| `WEB_DEMO_SESSION_SECRET` | Independent random secret of at least 32 characters for signing the demo role cookie. |
+| `WEB_DEMO_RESIDENT_TOKEN`, `WEB_DEMO_GUARD_TOKEN`, `WEB_DEMO_MANAGER_TOKEN`, `WEB_DEMO_TECHNICIAN_TOKEN` | Corresponding bearer tokens from the API's `API_AUTH_TOKENS` configuration. Unconfigured roles are hidden. |
+| `WEB_ORIGIN` | Canonical public web origin when serving behind a reverse proxy. Local direct requests use their origin. |
+
+A technician token's API subject must match an actual technician roster UUID. SiteTwin stores the role in a signed HTTP-only session cookie. The browser calls the same-origin Next.js proxy. The proxy forwards only supported routes and adds the selected role token server-side. Use HTTPS when testing phones over a network. Browser camera, microphone, GPS, and service worker availability depend on a secure context.
+
+The sample field cases contain synthetic images and acoustic summaries. Select a case and submit it through the same report form used for new evidence. The real backend decides the outcome. The PWA provides an offline reconnect page and sends reports when connected.
+
+The manager feed reconnects automatically and replaces its state with the next backend snapshot. The technician view refreshes assigned orders every four seconds. Keep SSE buffering disabled at any reverse proxy. Demo role selection is shared within a browser profile. Use separate profiles or devices to test resident intake and the manager feed side by side.
+
+## Verify
+
+```sh
+pnpm --dir apps/web lint
+pnpm --dir apps/web typecheck
+pnpm --dir apps/web test
+pnpm --dir apps/web build
+```
+
+The frontend tests cover FFT extraction and sensor-denial fallbacks, report creation, the seven-zone map, SSE state updates, and the manager and technician action contracts.

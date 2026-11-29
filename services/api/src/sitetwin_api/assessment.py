@@ -1,7 +1,7 @@
 import json
 import os
 import re
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import Field
@@ -21,6 +21,7 @@ from sitetwin_contracts.mcp import Contract, Domain, Priority, SopHit
 CONFIDENCE_THRESHOLD = 0.75
 SOP_ID = re.compile(r"(?<![\w-])SOP-[A-Z0-9]+(?:-[A-Z0-9]+)*(?![\w-])", re.IGNORECASE)
 SOP_HEADING = re.compile(r"^## (SOP-[A-Z0-9-]+)\b", re.MULTILINE)
+CitationId = Annotated[str, Field(pattern=r"^SOP-[A-Z0-9-]+$", max_length=80)]
 DANGERS: dict[Danger, tuple[Domain, str, str]] = {
     "smoke_at_motor": (
         "electrical_motor",
@@ -102,9 +103,15 @@ ReviewReason = Literal[
 
 class Citation(Contract):
     chunk_id: UUID
-    citation_id: str = Field(pattern=r"^SOP-[A-Z0-9-]+$", max_length=80)
+    citation_id: CitationId
     version: str = Field(max_length=80)
     section_anchor: str = Field(max_length=160)
+
+
+class ProposedPart(Contract):
+    name: str = Field(min_length=1, max_length=200)
+    part_number: str | None = Field(min_length=1, max_length=100)
+    citation_id: CitationId
 
 
 class Assessment(Contract):
@@ -113,8 +120,8 @@ class Assessment(Contract):
     priority: Priority | None
     confidence: float = Field(ge=0, le=1)
     observations: list[Observation] = Field(max_length=8)
-    citations: list[Citation] = Field(max_length=4)
-    parts: list[ApprovedPart] = Field(max_length=4)
+    citations: list[CitationId] = Field(max_length=4)
+    parts: list[ProposedPart] = Field(max_length=4)
 
 
 class DecisionSummary(Contract):
@@ -126,6 +133,7 @@ class DecisionSummary(Contract):
     proposed_priority: Priority | None = None
     observations: list[Observation] = Field(default_factory=list)
     citations: list[Citation] = Field(default_factory=list)
+    rejected_citation_ids: list[CitationId] = Field(default_factory=list)
 
 
 def configured_model() -> Model | None:
@@ -172,10 +180,11 @@ def build_agent(model: Model) -> Agent[None, Assessment]:
             "photo explicitly. Use a critical observation only when directly visible, and "
             "choose P1 only for a visible immediate hazard. For P2 and P3 require a concrete "
             "fault observation. Cite only retrieved chunks whose procedure fits the observed "
-            "fault and whose severity rule fits the proposed priority. Copy each citation "
-            "field exactly. Return empty citations if no retrieved procedure applies. Return "
+            "fault and whose severity rule fits the proposed priority. Cite procedures by their "
+            "SOP citation_id only. Return empty citations if no retrieved procedure applies. Return "
             "parts only when the retrieved common spares explicitly name them and a visible "
-            "equipment identifier supports selection. Never infer a part number."
+            "equipment identifier supports selection. Identify the part's evidence by citation_id. "
+            "Never infer a part number."
         ),
     )
 
@@ -203,7 +212,8 @@ async def assess(
         if citation := citation_for(hit):
             procedures.append(
                 {
-                    **citation.model_dump(mode="json"),
+                    "citation_id": citation.citation_id,
+                    "section_anchor": citation.section_anchor,
                     "domain": hit.domain,
                     "excerpt": hit.excerpt,
                 }
@@ -251,7 +261,7 @@ def apply_policy(
         )
         return summary, approved(revision, domain, "P1", citations, [], dispatch=False)
 
-    citations, invalid = grounded_citations(proposal, hits)
+    citations, rejected_ids, invalid = grounded_citations(proposal, hits)
     domain = proposal.domain if proposal else None
     danger_domains = critical_domains(proposal)
     zone_conflict = evidence.gps_status == "mismatch" and not evidence.zone_confirmed
@@ -277,6 +287,7 @@ def apply_policy(
             proposal,
         )
         summary.citations = citations
+        summary.rejected_citation_ids = rejected_ids
         parts = grounded_parts(proposal, hits, citations) if dispatch else []
         return summary, approved(
             revision, domain, "P1", citations, parts, dispatch=dispatch
@@ -299,10 +310,13 @@ def apply_policy(
             }
             else "needs_review"
         )
-        return summarize(reason, branch, proposal), None
+        summary = summarize(reason, branch, proposal)
+        summary.rejected_citation_ids = rejected_ids
+        return summary, None
 
     summary = summarize("supported_fault", "issue", proposal)
     summary.citations = citations
+    summary.rejected_citation_ids = rejected_ids
     parts = grounded_parts(proposal, hits, citations)
     return summary, approved(
         revision, domain, proposal.priority, citations, parts, dispatch=True
@@ -373,38 +387,62 @@ def summarize(
 def grounded_citations(
     proposal: Assessment | None,
     hits: list[SopHit],
-) -> tuple[list[Citation], bool]:
+) -> tuple[list[Citation], list[CitationId], bool]:
     if proposal is None:
-        return [], False
-    available = {hit.chunk_id: hit for hit in hits}
-    applicable = {
+        return [], [], False
+    require_observation_match = proposal.priority == "P1" or any(
+        cue in CRITICAL_OBSERVATIONS for cue in proposal.observations
+    )
+    applicable = applicable_sections(proposal) if require_observation_match else None
+    retrieved = set()
+    eligible = {}
+    for hit in hits:
+        citation = citation_for(hit)
+        if citation is None:
+            continue
+        retrieved.add(citation.citation_id)
+        if (
+            hit.domain == proposal.domain
+            and (applicable is None or hit.section_anchor in applicable)
+            and re.search(
+                rf"^- {proposal.priority}:[ \t]+\S", hit.excerpt, re.MULTILINE
+            )
+        ):
+            # Retrieval orders hits by distance and breaks ties by chunk ID.
+            eligible.setdefault(citation.citation_id, citation)
+
+    proposed_ids = list(dict.fromkeys(proposal.citations))
+    unknown = [
+        citation_id for citation_id in proposed_ids if citation_id not in retrieved
+    ]
+    for part in proposal.parts:
+        part_ids = [
+            part.citation_id,
+            *SOP_ID.findall(f"{part.name} {part.part_number or ''}"),
+        ]
+        unknown.extend(
+            citation_id.upper()[:80]
+            for citation_id in part_ids
+            if citation_id.upper() not in retrieved
+        )
+    rejected = [
+        citation_id for citation_id in proposed_ids if citation_id not in eligible
+    ]
+    if unknown:
+        return [], list(dict.fromkeys([*rejected, *unknown])), True
+
+    citations = [
+        eligible[citation_id] for citation_id in proposed_ids if citation_id in eligible
+    ]
+    return citations, rejected, bool(proposed_ids and not citations)
+
+
+def applicable_sections(proposal: Assessment) -> set[str]:
+    return {
         anchor
         for cue in proposal.observations
         for anchor in OBSERVATION_SECTIONS.get(cue, ())
     }
-    seen = set()
-    for citation in proposal.citations:
-        hit = available.get(citation.chunk_id)
-        if (
-            hit is None
-            or hit.domain != proposal.domain
-            or citation != citation_for(hit)
-            or hit.section_anchor not in applicable
-            or not re.search(
-                rf"^- {proposal.priority}:\s+\S", hit.excerpt, re.MULTILINE
-            )
-            or citation.chunk_id in seen
-        ):
-            return [], True
-        seen.add(citation.chunk_id)
-    ids = {c.citation_id for hit in hits if (c := citation_for(hit))}
-    for part in proposal.parts:
-        if any(
-            match.upper() not in ids
-            for match in SOP_ID.findall(f"{part.name} {part.part_number or ''}")
-        ):
-            return [], True
-    return proposal.citations, False
 
 
 def grounded_parts(
@@ -412,7 +450,12 @@ def grounded_parts(
     hits: list[SopHit],
     citations: list[Citation],
 ) -> list[ApprovedPart]:
-    approved_ids = {citation.chunk_id for citation in citations}
+    applicable = applicable_sections(proposal)
+    approved_chunks = {
+        citation.citation_id: citation.chunk_id
+        for citation in citations
+        if citation.section_anchor in applicable
+    }
     spares = {
         hit.chunk_id: " ".join(
             line.partition(":")[2]
@@ -420,17 +463,26 @@ def grounded_parts(
             if line.startswith("- Common spares:")
         )
         for hit in hits
-        if hit.chunk_id in approved_ids
+        if hit.chunk_id in approved_chunks.values()
     }
     parts = []
     for part in proposal.parts:
-        text = spares.get(part.evidence_chunk_id, "")
+        chunk_id = approved_chunks.get(part.citation_id)
+        if chunk_id is None:
+            continue
+        text = spares.get(chunk_id, "")
         if all(
             re.search(rf"(?<![\w-]){re.escape(token)}(?![\w-])", text)
             for token in (part.name, part.part_number)
             if token is not None
         ):
-            parts.append(part)
+            parts.append(
+                ApprovedPart(
+                    name=part.name,
+                    part_number=part.part_number,
+                    evidence_chunk_id=chunk_id,
+                )
+            )
     return parts
 
 

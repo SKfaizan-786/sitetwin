@@ -120,6 +120,17 @@ class AssessmentDouble:
         }
         if self.mode in {"irrelevant", "blurry", "contradictory"}:
             outcome.update(photo=self.mode, domain=None, priority=None, observations=[])
+        elif self.mode == "plumbing_fitting":
+            outcome.update(
+                domain="plumbing",
+                priority="P2",
+                observations=["fitting_leak"],
+                citations=[
+                    procedure["citation_id"]
+                    for procedure in payload["procedures"]
+                    if procedure["citation_id"] == "SOP-PLUMB-01"
+                ],
+            )
         else:
             anchors = {
                 "P2": ("pump-will-not-start", "pump_failure"),
@@ -134,27 +145,23 @@ class AssessmentDouble:
                 None,
             )
             if hit:
-                citation = {
-                    key: hit[key]
-                    for key in ("chunk_id", "citation_id", "version", "section_anchor")
-                }
-                if self.mode == "fake_id" or self.mode == "fake_id_p2":
-                    citation["citation_id"] = "SOP-FAKE-99"
+                assert "chunk_id" not in hit and "version" not in hit
+                citations = [hit["citation_id"]]
+                if self.mode in {"fake_id", "fake_id_p2"}:
+                    citations = ["SOP-FAKE-99"]
+                if self.mode == "mixed_fabricated":
+                    citations.append("SOP-FAKE-99")
                 if self.mode == "fake_id_p2":
                     outcome.update(priority="P2", observations=["pump_failure"])
                 if self.mode == "understated_p1":
                     outcome["priority"] = "P2"
-                if self.mode == "wrong_version":
-                    citation["version"] = "0.0.0"
-                if self.mode == "fake_chunk":
-                    citation["chunk_id"] = str(uuid4())
-                outcome["citations"] = [citation]
+                outcome["citations"] = citations
                 if self.mode == "fake_part":
                     outcome["parts"] = [
                         {
                             "name": "Overload relay",
                             "part_number": "INVENTED-999",
-                            "evidence_chunk_id": hit["chunk_id"],
+                            "citation_id": hit["citation_id"],
                         }
                     ]
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, outcome)])
@@ -328,6 +335,9 @@ async def test_report_to_wire_tools_and_live_sse(live, photo, optional_sensors):
         snapshot = await next_event(lines, "snapshot")
         assert all(zone["view_state"] == "clear" for zone in snapshot["zones"])
         if optional_sensors:
+            jpeg = BytesIO()
+            with Image.open(BytesIO(photo)) as image:
+                image.save(jpeg, format="JPEG")
             response = await client.post(
                 REPORTS,
                 data=data
@@ -335,7 +345,7 @@ async def test_report_to_wire_tools_and_live_sse(live, photo, optional_sensors):
                     "acoustic_profile": json.dumps(PROFILE),
                     "gps": json.dumps(GPS),
                 },
-                files={"photo": ("fixture.png", photo, "image/png")},
+                files={"photo": ("fixture.jpg", jpeg.getvalue(), "image/jpeg")},
                 headers=auth("resident"),
             )
         else:
@@ -421,8 +431,7 @@ async def test_conditional_branching(live, photo, mode, status):
     "mode",
     [
         "fake_id",
-        "wrong_version",
-        "fake_chunk",
+        "mixed_fabricated",
         "fake_id_p2",
         "fake_part",
         "understated_p1",
@@ -451,9 +460,31 @@ async def test_grounding_rejects_fabricated_citations_and_parts(live, photo, mod
         )
         # A credible visual P1 can be issued with dispatch held despite invalid citations.
         assert order["priority"] == (None if mode == "fake_id_p2" else "P1")
-    assert "SOP-FAKE-99" not in json.dumps(
-        await get_traces(client, data["incident_id"])
+    traces = await get_traces(client, data["incident_id"])
+    evaluated = next(row for row in traces if row["event"] == "decision.evaluated")
+    if mode in {"fake_id", "fake_id_p2", "mixed_fabricated"}:
+        assert evaluated["details"]["rejected_citation_ids"] == ["SOP-FAKE-99"]
+    assert "SOP-FAKE-99" not in json.dumps(evaluated["details"]["citations"])
+
+
+async def test_plumbing_p2_dispatches_with_retrieved_plumb_01(live, photo):
+    client, model, _, _, _ = live
+    model.mode = "plumbing_fitting"
+    data = fields() | {"floor_code": "T", "zone_code": "water-tank"}
+    reply = await client.post(
+        REPORTS, json=json_report(data, photo), headers=auth("resident")
     )
+    assert reply.status_code == 200
+    assert reply.json()["status"] == "assigned" and reply.json()["priority"] == "P2"
+    order = (await client.get(ORDERS, headers=auth("manager"))).json()[0]
+    assert order["domain"] == "plumbing"
+    assert [
+        citation["citation_id"] for citation in order["assessment"]["citations"]
+    ] == ["SOP-PLUMB-01"]
+    traces = await get_traces(client, data["incident_id"])
+    evaluated = next(row for row in traces if row["event"] == "decision.evaluated")
+    assert evaluated["details"]["rejected_citation_ids"] == []
+    assert "tool.assign_technician" in {row["event"] for row in traces}
 
 
 @pytest.mark.parametrize("retrieval_available", [True, False])
