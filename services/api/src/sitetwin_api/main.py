@@ -72,9 +72,7 @@ def create_app(
     model = model if model is not None else configured_model()
     pipeline = build_pipeline(settings, engine, mcp or FacilityClient(settings), model)
     views = ReadViews(pipeline.repo)
-    rate_limit = ReportRateLimiter(
-        settings.reports_per_ip, settings.report_rate_window_seconds
-    )
+    rate_limit = ReportRateLimiter(settings)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
