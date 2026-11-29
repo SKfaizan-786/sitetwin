@@ -1,5 +1,6 @@
 import { currentRole, sameOrigin, tokenFor } from "@/lib/session";
 import { allowed } from "@/lib/proxy-policy";
+import { forwardedAddress } from "@/lib/client-address.mjs";
 
 export const runtime = "nodejs";
 
@@ -22,6 +23,10 @@ async function proxy(request: Request, context: {params: Promise<{path: string[]
   const headers = new Headers({"Authorization": "Bearer " + tokenFor(role)});
   const contentType = request.headers.get("content-type");
   if (contentType) headers.set("Content-Type", contentType);
+  if (path === "reports" && process.env.SITETWIN_SANITIZED_INGRESS === "1") {
+    const client = forwardedAddress(request.headers.get("x-forwarded-for"), request.headers.get("x-real-ip"));
+    if (client) headers.set("X-Forwarded-For", client);
+  }
   const init: RequestInit & {duplex?: "half"} = {
     method: request.method, headers, cache: "no-store", redirect: "manual", signal: request.signal,
   };

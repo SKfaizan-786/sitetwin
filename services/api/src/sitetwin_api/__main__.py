@@ -38,7 +38,8 @@ def main() -> None:
         access_log=False,
         host=os.getenv("API_HOST") or "127.0.0.1",
         port=int(os.getenv("API_PORT") or "8000"),
-        forwarded_allow_ips=os.getenv("API_FORWARDED_ALLOW_IPS", ""),
+        # The limiter needs the original socket peer to enforce its trust list.
+        proxy_headers=False,
     )
 
 

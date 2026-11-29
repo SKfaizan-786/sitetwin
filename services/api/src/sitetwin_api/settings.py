@@ -5,7 +5,14 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from dotenv import load_dotenv
-from pydantic import BaseModel, Field, SecretStr, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    IPvAnyAddress,
+    SecretStr,
+    StringConstraints,
+    model_validator,
+)
 
 Role = Literal["resident", "guard", "manager", "technician", "internal"]
 
@@ -27,6 +34,7 @@ class Settings(BaseModel):
     session_secret: SecretStr
     auth_tokens: dict[SecretStr, Principal]
     web_origins: list[str] = ["http://localhost:3000"]
+    forwarded_allow_ips: frozenset[IPvAnyAddress] = frozenset()
     upload_dir: Path = Path("./uploads")
     photo_retention_seconds: int = Field(default=86400, ge=60)
     reports_per_ip: int = Field(default=10, ge=1)
@@ -63,6 +71,11 @@ class Settings(BaseModel):
                 ","
             )
             if origin.strip()
+        ]
+        values["forwarded_allow_ips"] = [
+            address.strip()
+            for address in (os.getenv("API_FORWARDED_ALLOW_IPS") or "").split(",")
+            if address.strip()
         ]
         # Parse secrets without echoing the original environment in validation errors.
         try:
