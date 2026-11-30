@@ -11,10 +11,17 @@ import { OrderDetail, readable } from "./orders";
 const connectionLabels = {
   connecting: "Connecting", live: "Live feed", reconnecting: "Reconnecting", unavailable: "Feed unavailable",
 };
+const floorFilters = [
+  {label: "All Floors", codes: undefined},
+  {label: "Ground & Service", codes: ["B", "G"]},
+  {label: "Levels 1–3", codes: ["1", "2", "3"]},
+  {label: "Terrace", codes: ["T"]},
+];
 
 export function Twin() {
   const {zones, orders, selectedZone, selectZone, clockOffset, connection} = useTwin();
   const [orderId, setOrderId] = useState<string | null>(null);
+  const [floorFilter, setFloorFilter] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
     useTwin.getState().reset();
@@ -44,9 +51,13 @@ export function Twin() {
     </div>)}</div>
     <div className="dashboard-grid">
       <section className="panel map-panel">
-        <div className="panel-heading row"><div><h2>Building overview</h2><p>Demo Building · All floors</p></div>
+        <div className="panel-heading row"><div><h2>Building overview</h2><p>Demo Building</p></div>
           <span className={"connection " + connection}><Radio size={15}/>{connectionLabels[connection]}</span></div>
-        <FloorPlan zones={zones} selected={selectedZone} onSelect={visit}/>
+        <div className="floor-filters" role="group" aria-label="Filter floor plan">
+          {floorFilters.map(({label}, index) => <button key={label} type="button" aria-pressed={index === floorFilter}
+            onClick={() => setFloorFilter(index)}>{label}</button>)}
+        </div>
+        <FloorPlan zones={zones} selected={selectedZone} floors={floorFilters[floorFilter].codes} offset={clockOffset} onSelect={visit}/>
         <div className="legend">{(["clear","routine","urgent","critical","escalated"] as const).map((state) =>
           <span key={state}><i className={"dot state-" + state}/>{statusLabels[state]}</span>
         )}</div>
@@ -68,7 +79,7 @@ export function Twin() {
     {zone && <Sheet title={zone.label} description={floorLabels[zone.floor_code] + " · Demo Building"} onClose={() => selectZone(null)}>
       {!selectedOrder && <p className="muted">No active work orders or reports in this zone.</p>}
       {zoneOrders.length > 1 && <label>Incident<select value={selectedOrder?.id} onChange={(e) => setOrderId(e.target.value)}>
-        {zoneOrders.map((entry) => <option key={entry.id} value={entry.id}>{entry.priority ?? "Draft"} · {readable(entry.status)} · {entry.id.slice(0, 8)}</option>)}
+        {zoneOrders.map((entry) => <option key={entry.id} value={entry.id}>{entry.priority ?? "Draft"} · {readable(entry.status)} · {entry.display_code}</option>)}
       </select></label>}
       {selectedOrder && <OrderDetail key={selectedOrder.id} order={selectedOrder} role="manager" tag={zone} offset={clockOffset}/>}
     </Sheet>}

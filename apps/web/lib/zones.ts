@@ -20,7 +20,3 @@ export const zoneSeeds: Zone[] = [
 export const statusLabels = {
   clear: "Healthy", routine: "Routine", urgent: "Urgent", critical: "Critical", escalated: "Escalated",
 };
-
-export const sopSource = (id: string) => ({
-  ELEC: "electrical-motor.md", PLUMB: "plumbing-water.md", HVAC: "hvac-ac.md", CIVIL: "civil-safety.md",
-}[id.split("-")[1]]);

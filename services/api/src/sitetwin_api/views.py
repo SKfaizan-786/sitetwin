@@ -1,17 +1,31 @@
 import asyncio
 from collections.abc import AsyncIterator
 from datetime import datetime
-from typing import Literal
+from typing import Literal, Self
 from uuid import UUID
 
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, select
 
-from sitetwin_api.assessment import DecisionSummary
-from sitetwin_api.repository import ACTIVE_STATUSES, MissingRecord, Repository, utc
+from sitetwin_api.assessment import Citation, DecisionSummary
+from sitetwin_api.intake import AcousticProfile
+from sitetwin_api.repository import (
+    ACTIVE_STATUSES,
+    MissingRecord,
+    Repository,
+    can_simulate_sla_breach,
+    utc,
+)
+from sitetwin_api.settings import Principal
 from sitetwin_contracts.decisions import ApprovedPart
 from sitetwin_contracts.mcp import Domain, Priority, ZoneState
-from sitetwin_facility_db.models import AgentTrace, WorkOrder, Zone
+from sitetwin_facility_db.models import (
+    AgentTrace,
+    SopChunk,
+    Technician,
+    WorkOrder,
+    Zone,
+)
 
 Status = Literal[
     "reported",
@@ -105,6 +119,7 @@ class IncidentView(BaseModel):
 
 
 class OrderView(IncidentView):
+    display_code: str
     zone_id: UUID
     zone_confirmation_required: bool
     domain: Domain | None
@@ -119,11 +134,12 @@ class OrderView(IncidentView):
     part_disposition: Literal["supported", "verify_on_site"] | None
 
     @classmethod
-    def from_order(cls, order: WorkOrder, now: datetime) -> "OrderView":
+    def from_order(cls, order: WorkOrder, now: datetime, **extra) -> Self:
         assessment = order.assessment or {}
         return super().from_order(
             order,
             now,
+            display_code=f"WO-{order.id.hex[:8].upper()}",
             zone_id=order.zone_id,
             zone_confirmation_required=zone_confirmation_required(order),
             domain=order.domain,
@@ -136,7 +152,81 @@ class OrderView(IncidentView):
             assessment=assessment.get("summary"),
             parts=order.parts,
             part_disposition=assessment.get("part_disposition"),
+            **extra,
         )
+
+
+class AssignedTechnician(BaseModel):
+    name: str
+    trade: Domain
+
+
+class GroundedSop(Citation):
+    title: str
+    safety: list[str]
+    common_spares: list[str]
+    excerpt: str
+
+    @classmethod
+    def from_chunk(cls, citation: Citation, chunk: SopChunk) -> Self:
+        lines = chunk.body.splitlines()
+        prefix = f"## {citation.citation_id} — "
+        return cls(
+            **citation.model_dump(),
+            title=next(
+                (
+                    line.removeprefix(prefix).strip()
+                    for line in lines
+                    if line.startswith(prefix)
+                ),
+                citation.citation_id,
+            ),
+            safety=[
+                line.removeprefix("- Safety: ").strip()
+                for line in lines
+                if line.startswith("- Safety: ")
+            ],
+            common_spares=[
+                line.removeprefix("- Common spares: ").strip()
+                for line in lines
+                if line.startswith("- Common spares: ")
+            ],
+            excerpt=chunk.body,
+        )
+
+
+class OrderDetailView(OrderView):
+    technician: AssignedTechnician | None
+    grounded_sops: list[GroundedSop]
+    acoustic_profile: AcousticProfile | None
+    model_name: str | None
+    has_photo_thumbnail: bool
+    can_simulate_sla_breach: bool
+
+
+def visible_order(order: WorkOrder | None, principal: Principal) -> WorkOrder:
+    if order is None or (
+        principal.role == "technician"
+        and order.technician_id != UUID(principal.subject)
+    ):
+        raise MissingRecord
+    return order
+
+
+def photo_key(order: WorkOrder) -> UUID | None:
+    return UUID(key) if (key := order.evidence.get("photo_key")) else None
+
+
+StepState = Literal["waiting", "active", "complete", "skipped", "failed"]
+
+
+class TriageProgress(BaseModel):
+    report: ReportView
+    sensors: StepState
+    sops: StepState
+    work_order: StepState
+    twin: StepState
+    finished: bool
 
 
 class ZoneView(BaseModel):
@@ -235,6 +325,100 @@ class ReadViews:
                 for order in await session.scalars(query)
             ]
 
+    async def order_detail(
+        self, incident_id: UUID, principal: Principal, simulation_enabled: bool
+    ) -> OrderDetailView:
+        async with self.repo.sessions() as session:
+            order = visible_order(await session.get(WorkOrder, incident_id), principal)
+            now = await self.repo.now(session)
+            roster = (
+                await session.get(Technician, order.technician_id)
+                if order.technician_id
+                else None
+            )
+            summary = (order.assessment or {}).get("summary") or {}
+            citations = [
+                Citation.model_validate(row) for row in summary.get("citations", [])
+            ]
+            chunks = (
+                {
+                    chunk.id: chunk
+                    for chunk in await session.scalars(
+                        select(SopChunk).where(
+                            SopChunk.id.in_(
+                                [citation.chunk_id for citation in citations]
+                            )
+                        )
+                    )
+                }
+                if citations
+                else {}
+            )
+            model = await session.scalar(
+                select(AgentTrace.details)
+                .where(
+                    AgentTrace.incident_id == order.id,
+                    AgentTrace.event == "assessment.completed",
+                    AgentTrace.details["model_name"].as_string().is_not(None),
+                )
+                .order_by(AgentTrace.id.desc())
+                .limit(1)
+            )
+        return OrderDetailView.from_order(
+            order,
+            now,
+            technician=AssignedTechnician(name=roster.display_name, trade=roster.trade)
+            if roster
+            else None,
+            grounded_sops=[
+                GroundedSop.from_chunk(citation, chunk)
+                for citation in citations
+                if (chunk := chunks.get(citation.chunk_id))
+                and chunk.version == citation.version
+                and chunk.section_anchor == citation.section_anchor
+            ],
+            acoustic_profile=order.evidence.get("acoustic_profile"),
+            model_name=model.get("model_name") if model else None,
+            has_photo_thumbnail=await asyncio.to_thread(
+                self.repo.photos.retained_path, photo_key(order)
+            )
+            is not None,
+            can_simulate_sla_breach=(
+                simulation_enabled
+                and principal.role == "manager"
+                and can_simulate_sla_breach(order)
+            ),
+        )
+
+    async def thumbnail(self, incident_id: UUID, principal: Principal) -> bytes:
+        async with self.repo.sessions() as session:
+            order = visible_order(await session.get(WorkOrder, incident_id), principal)
+        key = photo_key(order)
+        if (
+            key is None
+            or (photo := await asyncio.to_thread(self.repo.photos.thumbnail, key))
+            is None
+        ):
+            raise MissingRecord
+        return photo
+
+    async def progress(self, incident_id: UUID, principal: Principal) -> TriageProgress:
+        async with self.repo.sessions() as session:
+            order = await session.get(WorkOrder, incident_id)
+            if order is None or (
+                principal.role != "manager" and order.reporter_ref != principal.subject
+            ):
+                raise MissingRecord
+            rows = await session.execute(
+                select(AgentTrace.event, AgentTrace.tool_name, AgentTrace.details)
+                .where(
+                    AgentTrace.incident_id == incident_id,
+                    AgentTrace.run_id == order.run_id,
+                )
+                .order_by(AgentTrace.id)
+            )
+            return triage_progress(order, list(rows.tuples()))
+
     async def traces(self, incident_id: UUID) -> list[TraceView]:
         async with self.repo.sessions() as session:
             if await session.get(WorkOrder, incident_id) is None:
@@ -285,6 +469,62 @@ class ReadViews:
             if elapsed >= 15:
                 yield ": keep-alive\n\n"
                 elapsed = 0
+
+
+def triage_progress(
+    order: WorkOrder, rows: list[tuple[str, str | None, dict]]
+) -> TriageProgress:
+    tools = {}
+    events = {}
+    for name, tool, details in rows:
+        if tool and name in (
+            "tool.requested",
+            "tool.failed",
+            "tool.returned",
+            f"tool.{tool}",
+        ):
+            tools[tool] = name
+        events[name] = details
+    decision = events.get("decision.evaluated")
+    closed = order.status in ("dismissed", "resolved", "needs_retake", "needs_review")
+    skips_writes = closed and not order.issued_at
+    assessment = events.get("assessment.completed")
+    sensors: StepState = "active"
+    if assessment:
+        sensors = "complete" if assessment["outcome"] == "assessed" else "failed"
+    elif decision is not None or closed:
+        sensors = "skipped"
+
+    def tool_state(tool: str) -> StepState:
+        latest = tools.get(tool)
+        if latest == "tool.requested":
+            return "active"
+        if latest == "tool.failed":
+            return "failed"
+        return "complete" if latest else "waiting"
+
+    sops = tool_state("search_facility_sops")
+    work_order = tool_state("create_work_order")
+    if order.issued_at:
+        work_order = (
+            tool_state("assign_technician") if order.dispatch_ready else "complete"
+        )
+        if order.technician_id:
+            work_order = "complete"
+    elif skips_writes:
+        work_order = "skipped"
+    twin = tool_state("update_digital_twin")
+    if skips_writes and twin == "waiting":
+        twin = "skipped"
+    return TriageProgress(
+        report=ReportView.from_order(order),
+        sensors=sensors,
+        sops=sops,
+        work_order=work_order,
+        twin=twin,
+        finished=(order.status != "reported" and twin in ("complete", "skipped"))
+        or order.status in ("resolved", "dismissed"),
+    )
 
 
 def by_id(snapshot: Snapshot) -> tuple[dict[UUID, ZoneView], dict[UUID, OrderView]]:

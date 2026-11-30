@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from uuid import UUID
 
 from pydantic import BaseModel
 
@@ -17,8 +18,8 @@ class SweepResult(BaseModel):
     failures: int = 0
 
 
-async def sweep(pipeline: Pipeline) -> SweepResult:
-    due = await pipeline.repo.due_orders()
+async def sweep(pipeline: Pipeline, *, target: UUID | None = None) -> SweepResult:
+    due = await pipeline.repo.due_orders(target)
     result = SweepResult(checked=len(due))
     for incident_id, run_id in due:
         try:
@@ -26,7 +27,8 @@ async def sweep(pipeline: Pipeline) -> SweepResult:
             result.escalated += outcome.outcome == "escalated"
         except ToolFailure:
             result.failures += 1
-    for incident_id, run_id in await pipeline.repo.dirty_orders():
+    dirty = due if target else await pipeline.repo.dirty_orders()
+    for incident_id, run_id in dirty:
         try:
             await pipeline.project(incident_id, run_id)
             result.zones_reconciled += 1

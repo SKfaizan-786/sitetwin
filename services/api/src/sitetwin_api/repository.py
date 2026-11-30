@@ -48,6 +48,17 @@ def _is_held_p1(order: WorkOrder) -> bool:
     )
 
 
+def can_simulate_sla_breach(order: WorkOrder) -> bool:
+    return (
+        order.priority == "P1"
+        and order.issued_at is not None
+        and order.status in ("open", "assigned")
+        and order.ack_due_at is not None
+        and order.acknowledged_at is None
+        and order.escalated_at is None
+    )
+
+
 def _has_sop_grounding(order: WorkOrder, assessment: dict, summary: dict) -> bool:
     return bool(
         order.domain
@@ -480,7 +491,31 @@ class Repository:
                 )
             return order
 
-    async def due_orders(self) -> list[tuple[UUID, UUID | None]]:
+    async def backdate_demo_sla(self, incident_id: UUID) -> None:
+        async with self.write() as session:
+            _, order = await self.lock_order(session, incident_id)
+            if not can_simulate_sla_breach(order):
+                raise StateConflict
+            now = await self.now(session)
+            if order.ack_due_at and utc(order.ack_due_at) >= now:
+                previous = utc(order.ack_due_at)
+                order.ack_due_at = now - timedelta(seconds=1)
+                order.updated_at = now
+                session.add(
+                    AgentTrace(
+                        incident_id=order.id,
+                        run_id=order.run_id,
+                        event="demo.sla_breach_simulated",
+                        details={
+                            "previous_ack_due_at": previous.isoformat(),
+                            "ack_due_at": order.ack_due_at.isoformat(),
+                        },
+                    )
+                )
+
+    async def due_orders(
+        self, incident_id: UUID | None = None
+    ) -> list[tuple[UUID, UUID | None]]:
         async with self.sessions() as session:
             now = await self.now(session)
             return (
@@ -495,6 +530,7 @@ class Repository:
                             WorkOrder.escalated_at.is_(None),
                             WorkOrder.acknowledged_at.is_(None),
                         )
+                        .where(WorkOrder.id == incident_id if incident_id else True)
                         .order_by(WorkOrder.ack_due_at, WorkOrder.id)
                     )
                 )

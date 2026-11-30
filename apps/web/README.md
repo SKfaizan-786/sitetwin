@@ -22,9 +22,13 @@ Create `apps/web/.env.local` with the following server-only settings.
 
 A technician token's API subject must match an actual technician roster UUID. SiteTwin stores the role in a signed HTTP-only session cookie. The browser calls the same-origin Next.js proxy. The proxy forwards only supported routes and adds the selected role token server-side. Use HTTPS when testing phones over a network. Browser camera, microphone, GPS, and service worker availability depend on a secure context.
 
+In an isolated demo where Next.js also receives `API_AUTH_TOKENS` in its server environment, a single configured identity for a role can supply that role's demo token. When multiple identities share a role, set the corresponding `WEB_DEMO_*_TOKEN` explicitly. Choose a roster identity for the trade used in the demo report, then open **My Assigned Jobs** and acknowledge the assignment.
+
 The sample field cases contain synthetic images and acoustic summaries. Select a case and submit it through the same report form used for new evidence. The real backend decides the outcome. The PWA provides an offline reconnect page and sends reports when connected.
 
 The manager feed reconnects automatically and replaces its state with the next backend snapshot. The technician view refreshes assigned orders every four seconds. Keep SSE buffering disabled at any reverse proxy. Demo role selection is shared within a browser profile. Use separate profiles or devices to test resident intake and the manager feed side by side.
+
+The intake stepper polls the reporter's progress route while triage runs. SOP retrieval can begin before visual assessment completes because the model receives the retrieved excerpts. The manager drawer shows retained evidence in **Operations** and tool attempts in **Agent & MCP Trace**. With `ENABLE_DEMO_SLA_SIMULATION=true` on FastAPI, **Simulate SLA Breach** is available on an issued, unacknowledged P1. Use a fresh synthetic P1 to see the real sweep change the zone to Escalated.
 
 ### Per-client report rate limits
 

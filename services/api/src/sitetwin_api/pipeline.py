@@ -123,10 +123,13 @@ class Pipeline:
         self, run: Run, photo: bytes, hits: list[SopHit]
     ) -> Assessment | None:
         proposal = None
+        model_name = None
         if self.agent is not None:
             try:
                 async with asyncio.timeout(18):
-                    proposal = await assess(self.agent, photo, run.evidence, hits)
+                    proposal, model_name = await assess(
+                        self.agent, photo, run.evidence, hits
+                    )
             except Exception as error:  # noqa: BLE001 - Provider errors may contain raw evidence.
                 logger.warning("Triage assessment failed (%s)", type(error).__name__)
         await self.repo.record_trace(
@@ -140,6 +143,7 @@ class Pipeline:
                 "observations": proposal.observations,
                 "domain": proposal.domain,
                 "proposed_priority": proposal.priority,
+                "model_name": model_name,
             }
             if proposal
             else {"outcome": "assessment_unavailable"},

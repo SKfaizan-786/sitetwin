@@ -288,11 +288,16 @@ async def live(db, tmp_path):
                 upload_dir=tmp_path / "photos",
                 reports_per_ip=5,
                 sla_poll_seconds=0,
+                enable_demo_sla_simulation=True,
                 sse_poll_seconds=0.05,
                 site_latitude=GPS["lat"],
                 site_longitude=GPS["lng"],
             )
-            app = create_app(settings, engine=db, model=FunctionModel(model.respond))
+            app = create_app(
+                settings,
+                engine=db,
+                model=FunctionModel(model.respond, model_name="fixture-multimodal"),
+            )
             async with (
                 serve(app) as api_url,
                 httpx.AsyncClient(base_url=api_url, timeout=30) as client,
@@ -321,6 +326,152 @@ async def get_traces(client, incident_id):
     traces = response.json()
     assert [row["id"] for row in traces] == sorted(row["id"] for row in traces)
     return traces
+
+
+async def test_order_detail_retained_thumbnail_and_progress(live, photo):
+    client, _, sessions, tech_id, settings = live
+    profile = PROFILE | {
+        "peak_dbfs": -20,
+        "pattern": "steady",
+        "band_energy": [0.1, 0.8, 0.1],
+    }
+    data = fields() | {"acoustic_profile": profile}
+    incident = data["incident_id"]
+    path = f"{ORDERS}/{incident}"
+    progress_url = f"/api/v1/incidents/{incident}/progress"
+    assert (await client.get(progress_url, headers=auth("resident"))).status_code == 404
+    submitted = await client.post(
+        REPORTS, json=json_report(data, photo), headers=auth("resident")
+    )
+    assert submitted.status_code == 200
+    detail = await client.get(f"{path}/detail", headers=auth("manager"))
+    assert detail.status_code == 200
+    body = detail.json()
+    assert body["display_code"] == f"WO-{incident[:8].upper()}"
+    assert body["acoustic_profile"] == profile
+    assert body["model_name"] == "fixture-multimodal"
+    assert body["has_photo_thumbnail"] and body["can_simulate_sla_breach"]
+    sop = body["grounded_sops"][0]
+    assert sop["title"] == "Smoke or overheating at a motor"
+    assert sop["citation_id"] == "SOP-ELEC-01"
+    assert sop["safety"] and sop["common_spares"]
+    assert (
+        sop["safety"][0] in sop["excerpt"] and sop["common_spares"][0] in sop["excerpt"]
+    )
+    async with sessions() as session:
+        roster = await session.get(Technician, tech_id)
+        chunk = await session.get(SopChunk, UUID(sop["chunk_id"]))
+    assert body["technician"] == {"name": roster.display_name, "trade": roster.trade}
+    assert sop["excerpt"] == chunk.body
+    assert body["part_disposition"] == "verify_on_site" and body["parts"] == []
+    technician = (await client.get(f"{path}/detail", headers=auth("technician"))).json()
+    assert technician["technician"] == body["technician"]
+    assert not technician["can_simulate_sla_breach"]
+
+    thumb = await client.get(f"{path}/thumbnail", headers=auth("technician"))
+    assert thumb.status_code == 200
+    assert "no-store" in thumb.headers["cache-control"]
+    assert thumb.headers["content-type"] == "image/jpeg"
+    with Image.open(BytesIO(thumb.content)) as image:
+        assert max(image.size) <= 480 and not image.getexif()
+    assert (
+        await client.get(f"{path}/thumbnail", headers=auth("other"))
+    ).status_code == 404
+    assert (
+        await client.get(f"{path}/detail", headers=auth("other"))
+    ).status_code == 404
+    assert (
+        await client.get(f"{path}/thumbnail", headers=auth("resident"))
+    ).status_code == 403
+    retained = next(settings.upload_dir.glob("*.jpg"))
+    expired = datetime.now(UTC).timestamp() - settings.photo_retention_seconds - 5
+    os.utime(retained, (expired, expired))
+    assert (
+        await client.get(f"{path}/thumbnail", headers=auth("manager"))
+    ).status_code == 404
+    assert not (await client.get(f"{path}/detail", headers=auth("manager"))).json()[
+        "has_photo_thumbnail"
+    ]
+
+    progress = (await client.get(progress_url, headers=auth("resident"))).json()
+    assert progress == {
+        "report": submitted.json(),
+        "sensors": "complete",
+        "sops": "complete",
+        "work_order": "complete",
+        "twin": "complete",
+        "finished": True,
+    }
+    assert (await client.get(progress_url, headers=auth("guard"))).status_code == 404
+    assert (
+        await client.get(progress_url, headers=auth("technician"))
+    ).status_code == 403
+    traces = await get_traces(client, incident)
+    assessment = next(row for row in traces if row["event"] == "assessment.completed")
+    assert assessment["details"]["model_name"] == "fixture-multimodal"
+
+
+async def test_demo_sla_sweep_is_guarded_scoped_and_live(live, db, photo):
+    client, _, sessions, _, settings = live
+    data = fields()
+    incident = data["incident_id"]
+    for payload in (data, other := fields()):
+        submitted = await client.post(
+            REPORTS, json=json_report(payload, photo), headers=auth("resident")
+        )
+        assert submitted.status_code == 200
+    async with sessions.begin() as session:
+        other_order = await session.get(WorkOrder, UUID(other["incident_id"]))
+        other_order.ack_due_at = datetime.now(UTC) - timedelta(seconds=5)
+    path = f"{ORDERS}/{incident}/simulate-sla-breach"
+    assert (await client.post(path, headers=auth("technician"))).status_code == 403
+    disabled = create_app(
+        settings.model_copy(update={"enable_demo_sla_simulation": False}),
+        engine=db,
+        model=FunctionModel(AssessmentDouble().respond),
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=disabled), base_url="http://test"
+    ) as disabled_client:
+        assert (
+            await disabled_client.post(path, headers=auth("manager"))
+        ).status_code == 404
+    async with client.stream("GET", STREAM, headers=auth("manager")) as stream:
+        lines = stream.aiter_lines()
+        await next_event(lines, "snapshot")
+        result = await client.post(path, headers=auth("manager"))
+        assert result.status_code == 200
+        assert result.json() == {
+            "checked": 1,
+            "escalated": 1,
+            "zones_reconciled": 1,
+            "failures": 0,
+        }
+        changed = await next_event(
+            lines, "escalation", matches=lambda order: order["id"] == incident
+        )
+        assert changed["sla_state"] == "escalated"
+        projection = await next_event(
+            lines, "zone", matches=lambda zone: zone["view_state"] == "escalated"
+        )
+        assert any(order["id"] == incident for order in projection["active_incidents"])
+    assert (await client.post(path, headers=auth("manager"))).status_code == 409
+    traces = await get_traces(client, incident)
+    assert sum(row["event"] == "demo.sla_breach_simulated" for row in traces) == 1
+    assert sum(row["event"] == SLA_ESCALATED_EVENT for row in traces) == 1
+    async with sessions() as session:
+        assert (
+            await session.get(WorkOrder, UUID(other["incident_id"]))
+        ).escalated_at is None
+    await client.post(
+        f"{ORDERS}/{other['incident_id']}/acknowledge", headers=auth("manager")
+    )
+    assert (
+        await client.post(
+            f"{ORDERS}/{other['incident_id']}/simulate-sla-breach",
+            headers=auth("manager"),
+        )
+    ).status_code == 409
 
 
 @pytest.mark.parametrize("optional_sensors", [True, False])

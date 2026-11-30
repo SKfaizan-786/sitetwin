@@ -46,6 +46,24 @@ class AcousticProfile(Contract):
     )
     spectral_centroid_hz: float | None = Field(default=None, gt=0, le=8000, strict=True)
     clipping_ratio: float = Field(ge=0, le=1, strict=True)
+    peak_dbfs: float | None = Field(default=None, ge=-120, le=0, strict=True)
+    band_energy: (
+        tuple[
+            Annotated[float, Field(ge=0, le=1, strict=True)],
+            Annotated[float, Field(ge=0, le=1, strict=True)],
+            Annotated[float, Field(ge=0, le=1, strict=True)],
+        ]
+        | None
+    ) = None
+    pattern: Literal["quiet", "steady", "rattling", "hiss"] | None = None
+
+    def captured_features(self) -> dict:
+        # Keep the original wire shape, including nullable frequencies, on legacy replay.
+        extras = ("peak_dbfs", "band_energy", "pattern")
+        return self.model_dump(
+            mode="json",
+            exclude={name for name in extras if getattr(self, name) is None},
+        )
 
 
 class GPS(Contract):
@@ -224,6 +242,8 @@ def prepare(
     fields: ReportFields, raw: bytes | None, settings: Settings
 ) -> PreparedReport:
     payload = fields.model_dump(mode="json")
+    if fields.acoustic_profile is not None:
+        payload["acoustic_profile"] = fields.acoustic_profile.captured_features()
     payload["photo_sha256"] = hashlib.sha256(raw).hexdigest() if raw else None
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
     receipt = hmac.digest(
@@ -256,15 +276,26 @@ class PhotoStore:
         return key
 
     def get(self, key: UUID | None) -> bytes | None:
+        path = self.retained_path(key)
+        if path is None:
+            return None
+        try:
+            return path.read_bytes()
+        except FileNotFoundError:
+            return None
+
+    def retained_path(self, key: UUID | None) -> Path | None:
         if key is None:
             return None
         path = self.root / f"{key}.jpg"
         try:
-            if path.stat().st_mtime >= time() - self.retention_seconds:
-                return path.read_bytes()
+            return (
+                path
+                if path.stat().st_mtime >= time() - self.retention_seconds
+                else None
+            )
         except FileNotFoundError:
-            pass
-        return None
+            return None
 
     def expire(self) -> None:
         cutoff = time() - self.retention_seconds
@@ -275,3 +306,16 @@ class PhotoStore:
                     path.unlink(missing_ok=True)
             except (FileNotFoundError, ValueError):
                 continue
+
+    def thumbnail(self, key: UUID) -> bytes | None:
+        photo = self.get(key)
+        if photo is None:
+            return None
+        try:
+            with Image.open(BytesIO(photo)) as image:
+                image.thumbnail((480, 480))
+                output = BytesIO()
+                image.save(output, "JPEG", quality=78)
+                return output.getvalue()
+        except OSError:
+            return None

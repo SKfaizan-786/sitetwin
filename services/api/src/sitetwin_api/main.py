@@ -26,7 +26,15 @@ from sitetwin_api.repository import (
     StateConflict,
 )
 from sitetwin_api.settings import Principal, Settings
-from sitetwin_api.views import OrderView, ReadViews, ReportView, TraceView, ZoneList
+from sitetwin_api.views import (
+    OrderDetailView,
+    OrderView,
+    ReadViews,
+    ReportView,
+    TraceView,
+    TriageProgress,
+    ZoneList,
+)
 from sitetwin_api.worker import SweepResult, periodic, recover, sweep
 from sitetwin_contracts.mcp import Contract
 from sitetwin_facility_db.database import database_engine
@@ -284,6 +292,49 @@ def create_app(
         order = await pipeline.repo.acknowledge(id, principal)
         async with pipeline.repo.sessions() as session:
             return OrderView.from_order(order, await pipeline.repo.now(session))
+
+    @app.get("/api/v1/work-orders/{id}/detail", tags=["Work orders"])
+    async def order_detail(id: UUID, principal: OrderUser) -> OrderDetailView:
+        """Read grounded evidence and assignment details for a visible order."""
+        return await views.order_detail(
+            id, principal, settings.enable_demo_sla_simulation
+        )
+
+    @app.get(
+        "/api/v1/work-orders/{id}/thumbnail",
+        tags=["Work orders"],
+        response_class=Response,
+        responses={200: {"content": {"image/jpeg": {}}}},
+    )
+    async def thumbnail(id: UUID, principal: OrderUser) -> Response:
+        """Serve a small retained JPEG to a manager or the assigned technician."""
+        return Response(
+            await views.thumbnail(id, principal),
+            media_type="image/jpeg",
+            headers={"Cache-Control": "private, no-store"},
+        )
+
+    @app.post(
+        "/api/v1/work-orders/{id}/simulate-sla-breach",
+        tags=["Work orders"],
+        responses={503: {"model": SweepResult}},
+    )
+    async def simulate_sla_breach(
+        id: UUID, principal: Manager, response: Response
+    ) -> SweepResult:
+        """In demo mode, make one unacknowledged P1 overdue and run the MCP sweep."""
+        if not settings.enable_demo_sla_simulation:
+            raise MissingRecord
+        await pipeline.repo.backdate_demo_sla(id)
+        result = await sweep(pipeline, target=id)
+        if result.failures:
+            response.status_code = 503
+        return result
+
+    @app.get("/api/v1/incidents/{incident_id}/progress", tags=["Incidents"])
+    async def progress(incident_id: UUID, principal: Reporter) -> TriageProgress:
+        """Read triage step status as the reporter or a manager."""
+        return await views.progress(incident_id, principal)
 
     @app.get("/api/v1/incidents/{incident_id}/traces", tags=["Incidents"])
     async def traces(incident_id: UUID, principal: Manager) -> list[TraceView]:

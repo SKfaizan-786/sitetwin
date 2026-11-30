@@ -20,7 +20,17 @@ export function availableRoles() {
 }
 
 export function tokenFor(role: Role) {
-  return secret() ? process.env[tokenNames[role]]?.trim() : undefined;
+  if (!secret()) return undefined;
+  const explicit = process.env[tokenNames[role]]?.trim();
+  if (explicit) return explicit;
+  try {
+    // A shared server environment can supply exactly one identity per demo role.
+    const entries = Object.entries(JSON.parse(process.env.API_AUTH_TOKENS || "{}") as Record<string, {role?: string} | null>);
+    const candidates = entries.filter(([token, principal]) => token.trim() && principal?.role === role);
+    return candidates.length === 1 ? candidates[0][0] : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function signature(value: string, key: string) {

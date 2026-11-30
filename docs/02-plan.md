@@ -124,7 +124,9 @@ class AssignTechnicianIn(WorkOrderCommand):
 
 class AssignTechnicianOut(Contract):
     work_order_id: UUID
-    outcome: Literal["assigned", "already_assigned", "no_eligible_technician", "dispatch_held"]
+    outcome: Literal[
+        "assigned", "already_assigned", "no_eligible_technician", "dispatch_held"
+    ]
     technician_id: UUID | None
 
 
@@ -145,7 +147,9 @@ class EscalateSlaIn(WorkOrderCommand):
 
 class EscalateSlaOut(Contract):
     work_order_id: UUID
-    outcome: Literal["escalated", "already_escalated", "not_due", "acknowledged", "not_p1", "closed"]
+    outcome: Literal[
+        "escalated", "already_escalated", "not_due", "acknowledged", "not_p1", "closed"
+    ]
     escalated_at: AwareDatetime | None
 ```
 

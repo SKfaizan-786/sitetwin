@@ -41,7 +41,7 @@ export function Workspace({initialRole, available}: {initialRole: Role | null; a
           <button aria-current={intake ? "page" : undefined} onClick={() => setManagerIntake(true)}><Camera size={18}/>Report Incident</button>
         </>}
         {(role === "resident" || role === "guard") && <span aria-current="page"><Camera size={18}/>Report Incident</span>}
-        {role === "technician" && <span aria-current="page"><ClipboardList size={18}/>Assigned Orders</span>}
+        {role === "technician" && <span aria-current="page"><ClipboardList size={18}/>My Assigned Jobs</span>}
       </nav>
       {available.length > 0 && <label className="role-switch"><ShieldCheck size={17}/> Demo role
         <select disabled={switching} value={role ?? ""} onChange={(e) => void switchRole(e.target.value as Role)}>
@@ -53,7 +53,7 @@ export function Workspace({initialRole, available}: {initialRole: Role | null; a
     <main>
       <header className="page-header"><div>
         <div className="breadcrumb">Demo Building <span>/</span> {twin ? "Operations" : role === "technician" ? "Maintenance" : "Field intake"}</div>
-        <h1>{twin ? "Digital Twin" : intake ? "Report an Incident" : role === "technician" ? "Assigned Work Orders" : "SiteTwin Workspace"}</h1>
+        <h1>{twin ? "Digital Twin" : intake ? "Report an Incident" : role === "technician" ? "My Assigned Jobs" : "SiteTwin Workspace"}</h1>
         <p>{twin ? "Monitor facility conditions and act on live incidents." : intake ? "Capture evidence and tag the location to begin triage." :
           role === "technician" ? "Review and acknowledge work assigned to your technician account." : "Choose a demo role to open the facility workspace."}</p>
       </div>

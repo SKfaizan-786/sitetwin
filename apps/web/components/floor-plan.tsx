@@ -1,7 +1,8 @@
 "use client";
 
 import { statusLabels, zoneSeeds } from "@/lib/zones";
-import type { Zone } from "@/lib/contracts";
+import type { Incident, Zone } from "@/lib/contracts";
+import { countdown, useClock } from "./orders";
 
 const rooms = [
   { label: "Pump room", xy: [34, 263, 158, 123] },
@@ -13,9 +14,19 @@ const rooms = [
   { label: "Terrace tank", xy: [538, 105, 142, 281] },
 ] as const;
 
-export function FloorPlan({zones, selected, onSelect}: {
-  zones: Zone[]; selected?: string | null; onSelect: (id: string) => void;
+function leadingIncident(incidents: Incident[]) {
+  return [...incidents].sort((a, b) =>
+    Number(Boolean(b.escalated_at)) - Number(Boolean(a.escalated_at)) ||
+    (a.priority ?? "P9").localeCompare(b.priority ?? "P9") ||
+    Number(!a.ack_due_at || Boolean(a.acknowledged_at)) - Number(!b.ack_due_at || Boolean(b.acknowledged_at)) ||
+    (a.ack_due_at ?? "").localeCompare(b.ack_due_at ?? ""),
+  )[0];
+}
+
+export function FloorPlan({zones, selected, floors, offset = 0, onSelect}: {
+  zones: Zone[]; selected?: string | null; floors?: readonly string[]; offset?: number; onSelect: (id: string) => void;
 }) {
+  const now = useClock() + offset;
   return <svg className="floor-plan" viewBox="0 0 714 426" aria-label="Demo building schematic with seven interactive zones">
     <defs>
       <pattern id="blueprint-grid" width="14" height="14" patternUnits="userSpaceOnUse">
@@ -35,19 +46,34 @@ export function FloorPlan({zones, selected, onSelect}: {
       const state = zone?.view_state;
       const id = zone?.id ?? seed.id;
       const count = zone?.active_incidents.length ?? 0;
+      const incident = leadingIncident(zone?.active_incidents ?? []);
+      const hidden = Boolean(floors && !floors.includes(seed.floor_code));
+      const sla = incident && countdown(incident, now, true);
+      const status = state ? statusLabels[state] : "Awaiting live state";
+      const tooltip = count ? count + " " + status + (count === 1 ? " Work Order" : " Work Orders") + " · Click to inspect"
+        : status + (state ? " · 0 active issues" : "");
       const activate = () => onSelect(id);
-      return <g key={seed.svg_element_id} id={seed.svg_element_id} role="button" tabIndex={0}
-        aria-label={seed.label + " · " + (state ? statusLabels[state] : "Awaiting live state")}
-        aria-pressed={selected === id} className={"plan-room state-" + (state ?? "unknown")}
-        onClick={activate} onKeyDown={(e) => {
+      return <g key={seed.svg_element_id} id={seed.svg_element_id} role={hidden ? undefined : "button"} tabIndex={hidden ? undefined : 0}
+        aria-label={hidden ? undefined : seed.label + " · " + tooltip} aria-hidden={hidden || undefined}
+        aria-pressed={hidden ? undefined : selected === id} className={"plan-room state-" + (state ?? "unknown") + (hidden ? " room-filtered" : "")}
+        onClick={hidden ? undefined : activate} onKeyDown={(e) => {
+          if (hidden) return;
           if (e.key === "Enter" || e.key === " ") { e.preventDefault(); activate(); }
         }}>
+        <title>{tooltip}</title>
         <rect className="room-outline" x={x} y={y} width={w} height={h} />
-        <path className="room-detail" d={`M${x+12} ${y+33}v-17h24v17z M${x+19} ${y+16}v17 M${x+26} ${y+16}v17 M${x+12} ${y+24}h24`} />
-        <title>{seed.label}</title>
+        {count ? <g transform={`translate(${x + 12} ${y + 14})`} className="room-fault" aria-hidden="true">
+          <path d="M10 1 19 17H1L10 1Z M10 7v4 M10 14h.01"/>
+        </g> : <path className="room-detail" d={`M${x+12} ${y+33}v-17h24v17z M${x+19} ${y+16}v17 M${x+26} ${y+16}v17 M${x+12} ${y+24}h24`} />}
         <text x={x + 12} y={y + 64} className="room-label">{label}</text>
-        <text x={x + 12} y={y + 85} className="room-status">{state ? statusLabels[state] : "Awaiting data"}</text>
+        {count > 0 && <g aria-hidden="true" transform={`translate(${x + 16} ${y + 81})`}>
+          <circle r="5" className="room-radar"/><circle r="3.6" className="room-dot"/>
+        </g>}
+        <text x={x + (count ? 25 : 12)} y={y + 85} className="room-status">{state ? statusLabels[state] : "Awaiting data"}</text>
         {count > 0 && <g><circle cx={x+w-17} cy={y+20} r="11" className="room-count"/><text x={x+w-17} y={y+24} textAnchor="middle" className="room-count-label">{count}</text></g>}
+        {sla && sla !== "No active SLA" && <g transform={`translate(${x + 12} ${y + 93})`} className="room-sla">
+          <rect width={Math.min(w - 24, 78)} height="16" rx="5"/><text x="6" y="11">{sla}</text>
+        </g>}
       </g>;
     })}
   </svg>;

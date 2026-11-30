@@ -206,7 +206,7 @@ async def assess(
     photo: bytes,
     evidence: Evidence,
     hits: list[SopHit],
-) -> Assessment:
+) -> tuple[Assessment, str]:
     procedures = []
     for hit in hits:
         if citation := citation_for(hit):
@@ -222,16 +222,17 @@ async def assess(
         {
             "zone": evidence.zone.model_dump(),
             "acoustic_profile": (
-                evidence.acoustic_profile.model_dump()
+                evidence.acoustic_profile.captured_features()
                 if evidence.acoustic_profile
                 else None
             ),
             "procedures": procedures,
         }
     )
-    return (
-        await agent.run([prompt, BinaryContent(data=photo, media_type="image/jpeg")])
-    ).output
+    result = await agent.run(
+        [prompt, BinaryContent(data=photo, media_type="image/jpeg")]
+    )
+    return result.output, result.response.model_name
 
 
 def apply_policy(

@@ -1,36 +1,52 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { CheckCircle2, Clock3, FileText, RefreshCw } from "lucide-react";
-import type { Role, Trace, WorkOrder, ZoneTag } from "@/lib/contracts";
-import { acknowledge, api, confirmZone, reviewIncident } from "@/lib/api";
-import { sopSource, zoneSeeds } from "@/lib/zones";
+import { useEffect, useId, useRef, useState } from "react";
+import { Activity, Camera, CheckCircle2, Clock3, RefreshCw, Timer, Wrench } from "lucide-react";
+import type { AcousticProfile, Incident, Priority, Role, WorkOrder, WorkOrderDetail, ZoneTag } from "@/lib/contracts";
+import { acknowledge, api, confirmZone, reviewIncident, simulateSlaBreach } from "@/lib/api";
+import { acousticPatternLabels } from "@/lib/audio";
+import { zoneSeeds } from "@/lib/zones";
+import { AgentTrace } from "./agent-trace";
 import { Button } from "./ui/button";
 
 const active = new Set(["open", "assigned", "acknowledged"]);
 export const readable = (value: string) => value.replace(/[_.]/g, " ").replace(/^./, (first) => first.toUpperCase());
+const priorityLabels: Record<Priority, string> = {P1: "P1 Critical", P2: "P2 Urgent", P3: "P3 Routine"};
+const trades: Record<string, string> = {electrical_motor: "Electrical", plumbing: "Plumbing", hvac_ac: "HVAC", civil_safety: "Civil safety"};
 
-export function countdown(order: Pick<WorkOrder, "ack_due_at" | "sla_state">, now: number) {
+export function countdown(order: Pick<Incident, "ack_due_at" | "sla_state">, now: number, compact = false) {
   if (order.sla_state === "acknowledged") return "Acknowledged";
   if (order.sla_state === "escalated") return "Escalated";
   if (order.sla_state === "inactive" || !order.ack_due_at) return "No active SLA";
-  const seconds = Math.ceil((Date.parse(order.ack_due_at) - now) / 1000);
-  if (seconds <= 0) return "Overdue";
-  return [Math.floor(seconds / 3600), Math.floor((seconds % 3600) / 60), seconds % 60]
-    .map((part) => String(part).padStart(2, "0")).join(":");
+  const difference = Date.parse(order.ack_due_at) - now;
+  if (difference <= 0) {
+    const minutes = Math.floor(-difference / 60000);
+    return compact ? "Overdue" : "Overdue by " + (minutes ? minutes + "m" : "<1m");
+  }
+  const minutes = Math.ceil(difference / 60000);
+  const duration = minutes >= 60
+    ? String(Math.floor(minutes / 60)).padStart(2, "0") + "h " + String(minutes % 60).padStart(2, "0") + "m"
+    : difference < 60000 ? Math.ceil(difference / 1000) + "s" : minutes + "m";
+  return compact ? duration : duration + " remaining";
 }
 
-export function Countdown({order, offset = 0}: {order: WorkOrder; offset?: number}) {
+export function useClock() {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
-  return <span className="sla"><Clock3 size={15}/>{countdown(order, now + offset)}</span>;
+  return now;
 }
 
-export function OrderActions({order, tag, role, onChanged}: {
-  order: WorkOrder; tag?: ZoneTag; role: Role; onChanged?: (order?: WorkOrder) => void;
+function Countdown({order, offset = 0}: {order: WorkOrder; offset?: number}) {
+  const text = countdown(order, useClock() + offset);
+  const late = text.startsWith("Overdue") || order.sla_state === "escalated";
+  return <span className={"sla" + (late ? " sla-late" : "")}><Clock3 size={15}/>{text}</span>;
+}
+
+export function OrderActions({order, tag, role, simulationEnabled, onChanged}: {
+  order: WorkOrder; tag?: ZoneTag; role: Role; simulationEnabled?: boolean; onChanged?: (order?: WorkOrder) => void;
 }) {
   const [busy, setBusy] = useState("");
   const [feedback, setFeedback] = useState("");
@@ -49,8 +65,9 @@ export function OrderActions({order, tag, role, onChanged}: {
     (review || heldP1);
   const canRerun = isManager && (review || (heldP1 && !zoneHoldOnly));
   const canAck = issued && !order.acknowledged_at && (isManager || role === "technician");
+  const canSimulate = isManager && simulationEnabled && canAck && order.priority === "P1" && !order.escalated_at;
 
-  async function run(action: "confirm" | "rerun" | "dismiss" | "resolve" | "acknowledge") {
+  async function run(action: "confirm" | "rerun" | "dismiss" | "resolve" | "acknowledge" | "simulate") {
     if (pending.current) return;
     pending.current = true;
     setBusy(action); setFeedback("");
@@ -59,6 +76,10 @@ export function OrderActions({order, tag, role, onChanged}: {
         const updated = await acknowledge(order.id);
         onChanged?.(updated);
         setFeedback("Acknowledgment recorded.");
+      } else if (action === "simulate") {
+        const result = await simulateSlaBreach(order.id);
+        onChanged?.();
+        setFeedback(result.escalated ? "SLA breach recorded and escalated." : "Work order updated. Check its current SLA status.");
       } else if (action === "confirm" && tag) {
         await confirmZone(order.id, tag);
         onChanged?.();
@@ -83,6 +104,7 @@ export function OrderActions({order, tag, role, onChanged}: {
       {isManager && review && <Button variant="outline" disabled={!!busy} onClick={() => setConfirming("dismiss")}>Dismiss Review</Button>}
       {canAck && <Button disabled={!!busy} onClick={() => run("acknowledge")}><CheckCircle2 size={16}/>Acknowledge</Button>}
       {isManager && issued && <Button variant="outline" disabled={!!busy} onClick={() => setConfirming("resolve")}>Resolve</Button>}
+      {canSimulate && <Button variant="ghost" disabled={!!busy} onClick={() => run("simulate")}><Timer size={15}/>Simulate SLA Breach</Button>}
     </div>
     {confirming && <div className="confirm-box">
       <p>{confirming === "resolve" ? "Mark this work order resolved?" : "Dismiss this report?"}</p>
@@ -95,82 +117,124 @@ export function OrderActions({order, tag, role, onChanged}: {
   </div>;
 }
 
-function TraceTimeline({id}: {id: string}) {
-  const [traces, setTraces] = useState<Trace[]>([]);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    const abort = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    async function refresh() {
-      try {
-        const rows = await api<Trace[]>("incidents/" + id + "/traces", {signal: abort.signal});
-        if (!abort.signal.aborted) { setTraces(rows); setError(""); }
-      } catch {
-        if (!abort.signal.aborted) setError("Agent traces unavailable. Retrying…");
-      } finally {
-        if (!abort.signal.aborted) timer = setTimeout(refresh, 2000);
-      }
-    }
-    void refresh();
-    return () => { abort.abort(); clearTimeout(timer); };
-  }, [id]);
-  return <section className="trace-section">
-    <h3><FileText size={17}/> Agent traces</h3>
-    {error && <p role="status" className="muted">{error}</p>}
-    {!error && traces.length === 0 && <p className="muted">Waiting for agent steps…</p>}
-    <ol className="trace-list">
-      {[...traces].sort((a, b) => a.id - b.id).map((trace) => {
-        const headline = trace.tool_name && !trace.event.endsWith(trace.tool_name)
-          ? readable(trace.event) + " · " + readable(trace.tool_name) : readable(trace.event);
-        return <li key={trace.id}><details>
-          <summary>{headline}<time dateTime={trace.created_at}>{new Date(trace.created_at).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"})}</time></summary>
-          <pre>{JSON.stringify(trace.details, null, 2)}</pre>
-        </details></li>;
-      })}
-    </ol>
-  </section>;
+function PhotoThumbnail({id}: {id: string}) {
+  const [failed, setFailed] = useState(false);
+  if (failed) return <p className="muted">Photo no longer available.</p>;
+  // eslint-disable-next-line @next/next/no-img-element -- The same-origin thumbnail requires the signed browser session.
+  return <img className="incident-photo" src={"/api/backend/work-orders/" + id + "/thumbnail"} alt="Reported facility fault" onError={() => setFailed(true)}/>;
+}
+
+function AcousticSignature({profile}: {profile: AcousticProfile | null | undefined}) {
+  return <div className="acoustic-signature">
+    <h4><Activity size={16}/> Acoustic Signature</h4>
+    {profile ? <>
+      <dl className="acoustic-metrics">
+        <div><dt>Peak</dt><dd>{profile.peak_dbfs == null ? "—" : profile.peak_dbfs.toFixed(1) + " dBFS"}</dd></div>
+        <div><dt>RMS</dt><dd>{profile.rms_dbfs.toFixed(1)} dBFS</dd></div>
+      </dl>
+      {profile.band_energy && <div className="acoustic-bands" aria-label="Frequency band energy">
+        {profile.band_energy.map((energy, index) => <label key={index}>
+          <span>{["Low", "Mid", "High"][index]}</span>
+          <meter min={0} max={1} value={energy}/><small>{Math.round(energy * 100)}%</small>
+        </label>)}
+      </div>}
+      {profile.pattern && <p className="muted">{acousticPatternLabels[profile.pattern]}</p>}
+    </> : <p className="muted">No acoustic capture.</p>}
+  </div>;
 }
 
 export function OrderDetail({order, role, tag, offset, onChanged}: {
   order: WorkOrder; role: Role; tag?: ZoneTag; offset?: number; onChanged?: (order?: WorkOrder) => void;
 }) {
+  const [detail, setDetail] = useState<WorkOrderDetail | null>(null);
+  const [error, setError] = useState("");
+  const [refresh, setRefresh] = useState(0);
+  const [tab, setTab] = useState<"operations" | "trace">("operations");
+  const tabId = useId();
+  useEffect(() => {
+    const abort = new AbortController();
+    api<WorkOrderDetail>("work-orders/" + order.id + "/detail", {signal: abort.signal}).then((next) => {
+      if (!abort.signal.aborted) { setDetail(next); setError(""); }
+    }).catch(() => {
+      if (!abort.signal.aborted) setError("Incident details unavailable.");
+    });
+    return () => abort.abort();
+  }, [order.id, order.updated_at, refresh]);
+  const live = detail && Date.parse(detail.updated_at) >= Date.parse(order.updated_at) ? detail : order;
+  const sops = detail?.grounded_sops ?? [];
+  const observations = live.assessment?.observations ?? [];
+  const title = observations.length ? observations.map(readable).join(" · ") : live.immediate_danger
+    ? readable(live.immediate_danger) : live.assessment ? readable(live.assessment.reason) : "Awaiting triage";
   return <div className="order-detail">
-    <div className="row"><div className="button-row">
-      {order.priority && <strong className={"priority priority-" + order.priority}>{order.priority}</strong>}
-      <strong>{readable(order.status)}</strong>
-    </div><Countdown order={order} offset={offset}/></div>
-    <p className="mono muted">{order.id}</p>
-    {order.domain && <p><strong>{readable(order.domain)}</strong></p>}
-    {order.immediate_danger && <p className="priority priority-P1">Reported hazard · {readable(order.immediate_danger)}</p>}
-    {order.immediate_danger && !order.dispatch_ready && active.has(order.status) &&
-      <p className="muted">Dispatch held for on-site verification.</p>}
-    {order.assessment && <>
-      <p>{readable(order.assessment.reason)}{order.assessment.confidence !== null && " · " + Math.round(order.assessment.confidence * 100) + "% confidence"}</p>
-      {order.assessment.observations.length > 0 && <p className="muted">{order.assessment.observations.map(readable).join(" · ")}</p>}
-    </>}
-    <OrderActions order={order} tag={tag} role={role} onChanged={onChanged}/>
-    <div className="evidence-sections">
-      <section><h3>Grounded SOPs</h3>
-        {order.assessment?.citations.length ? <ul>{order.assessment.citations.map((citation) => {
-          const file = sopSource(citation.citation_id);
-          const text = citation.citation_id + " · v" + citation.version;
-          return <li key={citation.chunk_id}>{file ? <a target="_blank" rel="noreferrer" href={
-            "https://github.com/SKfaizan-786/sitetwin/blob/main/data/sops/" + file + "#" + encodeURIComponent(citation.section_anchor)
-          }>{text}</a> : text}</li>;
-        })}</ul> : <p className="muted">No approved citation</p>}
+    <div className="row incident-summary"><div className="button-row">
+      <strong className="code-badge">{live.display_code}</strong>
+      {live.priority && <strong className={"priority priority-" + live.priority}>{priorityLabels[live.priority]}</strong>}
+      <span className="muted">{readable(live.status)}</span>
+    </div><Countdown order={live} offset={offset}/></div>
+    {role === "manager" && <div className="incident-tabs" role="tablist" aria-label="Incident detail">
+      {(["operations", "trace"] as const).map((item) => <button key={item} type="button"
+        role="tab" id={tabId + item} aria-selected={tab === item} aria-controls={tabId + "panel-" + item}
+        tabIndex={tab === item ? 0 : -1} onClick={() => setTab(item)}
+        onKeyDown={(event) => {
+          if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+          event.preventDefault();
+          const next = event.key === "Home" ? "operations" : event.key === "End" ? "trace" : item === "operations" ? "trace" : "operations";
+          setTab(next);
+          document.getElementById(tabId + next)?.focus();
+        }}>{item === "operations" ? "Operations" : "Agent & MCP Trace"}</button>)}
+    </div>}
+    {error && <p role="status" className="muted">{error} <button className="inline-action" onClick={() => setRefresh((n) => n + 1)}>Retry</button></p>}
+    {tab === "operations" ? <div className="operation-sections" role={role === "manager" ? "tabpanel" : undefined}
+      id={tabId + "panel-operations"} aria-labelledby={role === "manager" ? tabId + "operations" : undefined}>
+      <section className="incident-card">
+        <h3><Camera size={17}/> Visual Evidence</h3>
+        <div className="incident-evidence">
+          {detail?.has_photo_thumbnail ? <PhotoThumbnail key={live.updated_at} id={live.id}/>
+            : <p className="muted">{detail ? "No retained photo." : "Loading evidence…"}</p>}
+          <AcousticSignature profile={detail?.acoustic_profile}/>
+        </div>
       </section>
-      <section><h3>Spare parts</h3>
-        {order.parts.length ? <ul>{order.parts.map((part, index) => <li key={part.evidence_chunk_id + index}>
-          {part.name}{part.part_number && " · " + part.part_number}
-        </li>)}</ul> : <p className="muted">{order.part_disposition === "verify_on_site" ? "Verify on site" : "No parts recommended"}</p>}
+      <section className="incident-card diagnosis">
+        <h3><Wrench size={17}/> AI Diagnosis &amp; Action Plan</h3>
+        <div className="diagnosis-grid">
+          <div><h4>Suspected Root Cause</h4><p>{title}</p>
+            {observations.length > 0 && live.assessment && <small className="muted">{readable(live.assessment.reason)}
+              {live.assessment.confidence != null && " · " + Math.round(live.assessment.confidence * 100) + "% confidence"}</small>}
+          </div>
+          <div><h4>Assigned Technician</h4><p>{detail?.technician ? detail.technician.name + " · " + (trades[detail.technician.trade] ?? readable(detail.technician.trade))
+            : live.technician_id ? "Assignment details unavailable" : "Unassigned"}</p></div>
+        </div>
+        {live.priority === "P1" && !live.dispatch_ready && active.has(live.status) &&
+          <p className="priority priority-P1">Dispatch held for verification.</p>}
+        <div><h4>SOP Safety Checklist</h4>
+          {sops.some((sop) => sop.safety.length) ? <ul className="safety-checklist">{sops.flatMap((sop) => sop.safety.map((item, index) =>
+            <li key={sop.chunk_id + index}><CheckCircle2 size={15}/><span>{item}</span></li>,
+          ))}</ul> : <p className="muted">No grounded safety checklist.</p>}
+        </div>
+        <div><h4>Suggested Spares to Carry</h4>
+          {sops.some((sop) => sop.common_spares.length) && <ul>{sops.flatMap((sop) => sop.common_spares.map((item, index) =>
+            <li key={sop.chunk_id + index}>{item}</li>,
+          ))}</ul>}
+          {live.parts.length > 0 && <ul>{live.parts.map((part, index) => <li key={part.evidence_chunk_id + index}>
+            {part.name}{part.part_number && " · " + part.part_number}
+          </li>)}</ul>}
+          {live.part_disposition === "verify_on_site" ? <p className="muted">Verify compatibility on site.</p>
+            : !sops.some((sop) => sop.common_spares.length) && !live.parts.length && <p className="muted">No spares recommended.</p>}
+        </div>
       </section>
-    </div>
-    {role === "manager" && <TraceTimeline key={order.id} id={order.id}/>}
+      <OrderActions order={live} tag={tag} role={role} simulationEnabled={detail?.can_simulate_sla_breach} onChanged={(next) => {
+        setRefresh((n) => n + 1);
+        onChanged?.(next);
+      }}/>
+    </div> : <div role="tabpanel" id={tabId + "panel-trace"} aria-labelledby={tabId + "trace"}>
+      <AgentTrace key={live.id} id={live.id} model={detail?.model_name} sops={sops}/>
+    </div>}
   </div>;
 }
 
 export function TechnicianOrders() {
   const [orders, setOrders] = useState<WorkOrder[]>([]);
+  const [selection, select] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   useEffect(() => {
@@ -194,15 +258,29 @@ export function TechnicianOrders() {
     void refresh();
     return () => { abort.abort(); clearTimeout(timer); };
   }, []);
-  return <section className="tech-orders">
+  const jobs = orders.filter((order) => active.has(order.status)).sort((a, b) =>
+    Number(Boolean(b.escalated_at)) - Number(Boolean(a.escalated_at)) ||
+    (a.priority ?? "P9").localeCompare(b.priority ?? "P9") ||
+    (a.ack_due_at ?? "").localeCompare(b.ack_due_at ?? ""),
+  );
+  const selected = jobs.find((order) => order.id === selection) ?? jobs[0];
+  return <section className="tech-orders" aria-label="Current technician assignments">
     {loading && <p role="status">Loading your assignments…</p>}
     {error && <p role="alert" className="error">{error}</p>}
-    {!loading && !error && !orders.length && <div className="panel empty">No work orders are assigned to this technician.</div>}
-    {orders.map((order) => <article className="panel" key={order.id}>
-      <h2>{zoneSeeds.find(({id}) => id === order.zone_id)?.label ?? "Assigned zone"}</h2>
-      <OrderDetail order={order} role="technician" onChanged={(next) => {
+    {!loading && !error && !jobs.length && <div className="panel empty">No active jobs assigned.</div>}
+    {selected && <>
+      <div className="panel job-list">{jobs.map((job) => <button type="button" className="queue-item" key={job.id}
+        aria-pressed={job.id === selected.id} onClick={() => select(job.id)}>
+        <span className={"priority priority-" + job.priority}>{job.priority}</span>
+        <span><strong>{zoneSeeds.find(({id}) => id === job.zone_id)?.label ?? "Assigned zone"}</strong>
+          <small>{job.display_code} · {readable(job.status)}</small></span>
+      </button>)}</div>
+      <article className="panel">
+      <h2>{zoneSeeds.find(({id}) => id === selected.zone_id)?.label ?? "Assigned zone"}</h2>
+      <OrderDetail key={selected.id} order={selected} role="technician" onChanged={(next) => {
         if (next) setOrders((current) => current.map((row) => row.id === next.id ? next : row));
       }}/>
-    </article>)}
+      </article>
+    </>}
   </section>;
 }
