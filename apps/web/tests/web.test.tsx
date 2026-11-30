@@ -1,10 +1,10 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Intake } from "@/components/intake";
-import { OrderActions } from "@/components/orders";
+import { OrderActions, OrderDetail } from "@/components/orders";
 import { FloorPlan } from "@/components/floor-plan";
 import { acousticFeatures, captureAudio, captureGps } from "@/lib/audio";
-import type { WorkOrder } from "@/lib/contracts";
+import type { Trace, WorkOrder } from "@/lib/contracts";
 import { allowed } from "@/lib/proxy-policy";
 import { parseFrame, useTwin } from "@/lib/twin-store";
 import { zoneSeeds } from "@/lib/zones";
@@ -13,6 +13,7 @@ const request = vi.fn<typeof fetch>();
 const zone = zoneSeeds[0];
 const incidentId = "529da93c-6b00-4677-b038-38cd654863f4";
 const order: WorkOrder = {
+  display_code: "WO-529DA93C",
   id: incidentId, status: "needs_review", priority: null, ack_due_at: null,
   acknowledged_at: null, escalated_at: null, sla_state: "inactive",
   zone_id: zone.id, domain: null, technician_id: null, zone_confirmation_required: true,
@@ -126,8 +127,30 @@ describe("phone evidence", () => {
     expect(body.get("zone_code")).toBe("water-tank");
     expect((body.get("photo") as File).name).toBe("plumbing.jpg");
     expect(Object.keys(JSON.parse(String(body.get("acoustic_profile")))).sort()).toEqual([
-      "clipping_ratio", "dominant_frequency_hz", "duration_seconds", "rms_dbfs", "spectral_centroid_hz",
+      "band_energy", "clipping_ratio", "dominant_frequency_hz", "duration_seconds", "pattern", "peak_dbfs", "rms_dbfs", "spectral_centroid_hz",
     ]);
+  });
+
+  it("shows persisted triage progress while the report submission is still open", async () => {
+    let completePost!: (response: Response) => void;
+    const report = {incident_id: incidentId, evidence_revision: 0, status: "reported"};
+    request.mockImplementation(async (url) => {
+      if (String(url).includes("/samples/")) return new Response("fixture");
+      if (String(url).endsWith("/reports")) return new Promise((resolve) => {completePost = resolve;});
+      return Response.json({
+        report, sensors: "complete", sops: "complete", work_order: "active", twin: "waiting", finished: false,
+      });
+    });
+    render(<Intake/>);
+    fireEvent.click(screen.getByRole("button", {name: "Plumbing"}));
+    await screen.findByText("Synthetic acoustic profile loaded");
+    fireEvent.click(screen.getByRole("button", {name: "Submit report"}));
+    expect(screen.getByText("Submitting site evidence")).toBeTruthy();
+    const step = await screen.findByText("Executing MCP work-order tools");
+    await waitFor(() => expect(within(step.closest("li")!).getByText("In progress")).toBeTruthy());
+    expect(screen.queryByText("Report received")).toBeNull();
+    completePost(Response.json({...report, status: "assigned"}));
+    await screen.findByText("Report received");
   });
 });
 
@@ -136,12 +159,23 @@ describe("live digital twin", () => {
     const select = vi.fn();
     render(<FloorPlan zones={[{...zone, view_state: "critical", active_incidents: [order]}]} onSelect={select}/>);
     expect(screen.getAllByRole("button")).toHaveLength(7);
-    const room = screen.getByRole("button", {name: /Basement Pump Room · Critical/});
+    const room = screen.getByRole("button", {name: /Basement Pump Room · 1 Critical Work Order/});
     expect(room.id).toBe(zone.svg_element_id);
     expect(room.classList.contains("state-critical")).toBe(true);
     expect(within(room).getByText("1")).toBeTruthy();
     fireEvent.keyDown(room, {key: "Enter"});
     expect(select).toHaveBeenCalledWith(zone.id);
+  });
+
+  it("shows the live deadline and filters out rooms on other floors", () => {
+    render(<FloorPlan floors={["B", "G"]} zones={[{
+      ...zone, view_state: "urgent",
+      active_incidents: [{...order, priority: "P2", sla_state: "awaiting_ack", ack_due_at: new Date(Date.now() + 1200000).toISOString()}],
+    }]} onSelect={vi.fn()}/>);
+    expect(screen.getAllByRole("button")).toHaveLength(3);
+    const pump = screen.getByRole("button", {name: /1 Urgent Work Order/});
+    expect(within(pump).getByText("20m")).toBeTruthy();
+    expect(pump.querySelector(".room-radar")).toBeTruthy();
   });
 
   it("applies SSE deltas and replaces dismissed orders on a new snapshot", () => {
@@ -165,6 +199,40 @@ describe("live digital twin", () => {
 });
 
 describe("manager and technician actions", () => {
+  it("opens Operations by default and reveals real citations and retry details in the trace tab", async () => {
+    const issued: WorkOrder = {...order, priority: "P1", status: "assigned", issued_at: order.reported_at};
+    const receipt: Trace = {
+      id: 1, event: "tool.failed", tool_name: "search_facility_sops", incident_id: incidentId, run_id: incidentId,
+      idempotency_key: null, created_at: order.updated_at, details: {code: "connection"},
+    };
+    request.mockImplementation(async (url) => {
+      if (String(url).endsWith("/traces")) return Response.json([
+        receipt, {...receipt, id: 2, event: "tool.requested"}, {...receipt, id: 3, event: "tool.returned"},
+      ]);
+      if (String(url).endsWith("/simulate-sla-breach")) return Response.json({escalated: 1});
+      return Response.json({
+        ...issued, model_name: "fixture-multimodal", can_simulate_sla_breach: true, has_photo_thumbnail: true,
+        technician: {name: "Demo Roster Name", trade: "electrical_motor"},
+        grounded_sops: [{chunk_id: "chunk-1", citation_id: "SOP-ELEC-01", version: "1", title: "Motor",
+          excerpt: "## SOP-ELEC-01 — Motor\n- Safety: Clear the area.", safety: ["Clear the area."], common_spares: ["Compatible relay."]}],
+      });
+    });
+    render(<OrderDetail order={issued} role="manager"/>);
+    expect(screen.getByRole("tab", {name: "Operations"}).getAttribute("aria-selected")).toBe("true");
+    expect(await screen.findByText("Demo Roster Name · Electrical")).toBeTruthy();
+    expect(screen.getByText("Compatible relay.")).toBeTruthy();
+    expect(screen.getByRole("img", {name: "Reported facility fault"}).getAttribute("src")).toContain("/thumbnail");
+    expect(screen.queryByText("fixture-multimodal")).toBeNull();
+    fireEvent.click(screen.getByRole("button", {name: "Simulate SLA Breach"}));
+    await screen.findByText("SLA breach recorded and escalated.");
+    fireEvent.click(screen.getByRole("tab", {name: "Agent & MCP Trace"}));
+    expect(await screen.findByText("Retried & succeeded (1 retry)")).toBeTruthy();
+    expect(screen.getByText("fixture-multimodal")).toBeTruthy();
+    const citation = screen.getByText("SOP-ELEC-01 v1").closest("summary")!;
+    fireEvent.click(citation);
+    expect(screen.getByText(/## SOP-ELEC-01 — Motor/)).toBeTruthy();
+  });
+
   it("calls confirmation, rerun, and dismissal with the backend's exact payloads", async () => {
     request.mockImplementation(async () => Response.json({}));
     render(<OrderActions order={order} tag={zone} role="manager"/>);
@@ -214,6 +282,10 @@ describe("manager and technician actions", () => {
     expect(allowed("manager", "POST", "sla/sweep")).toBe(false);
     expect(allowed("technician", "POST", "incidents/" + incidentId + "/review")).toBe(false);
     expect(allowed("resident", "GET", "incidents/" + incidentId + "/traces")).toBe(false);
+    expect(allowed("resident", "GET", "incidents/" + incidentId + "/progress")).toBe(true);
+    expect(allowed("technician", "GET", "work-orders/" + incidentId + "/thumbnail")).toBe(true);
+    expect(allowed("resident", "GET", "work-orders/" + incidentId + "/thumbnail")).toBe(false);
+    expect(allowed("technician", "POST", "work-orders/" + incidentId + "/simulate-sla-breach")).toBe(false);
     expect(allowed("guard", "POST", "reports")).toBe(true);
     expect(allowed("manager", "GET", "../health")).toBe(false);
   });

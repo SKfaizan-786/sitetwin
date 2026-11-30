@@ -1,4 +1,4 @@
-import type { AcousticProfile, GPS } from "./contracts";
+import type { AcousticPattern, AcousticProfile, GPS } from "./contracts";
 
 const RATE = 16000;
 const FFT_SIZE = 4096;
@@ -10,6 +10,9 @@ export type AcousticCapture = {
   bands: [number, number, number];
   pattern: "Quiet" | "Steady" | "Variable / rattling" | "High-frequency / hiss";
 };
+export const acousticPatternLabels = {
+  quiet: "Quiet", steady: "Steady", rattling: "Variable / rattling", hiss: "High-frequency / hiss",
+} as const;
 
 function resample(samples: Float32Array, sampleRate: number) {
   const result = new Float64Array(Math.floor(samples.length * RATE / sampleRate));
@@ -92,17 +95,22 @@ export function acousticFeatures(raw: Float32Array, sampleRate: number): Acousti
   }
   const quiet = rms <= 1e-6 || totalEnergy < 1e-8;
   for (let i = 0; i < bands.length; i++) bands[i] = quiet ? 0 : bands[i] / totalEnergy;
+  let pattern: AcousticPattern = "steady";
+  if (quiet) pattern = "quiet";
+  else if (bands[2] > .55) pattern = "hiss";
+  else if (Math.max(...levels) - Math.min(...levels) > 10) pattern = "rattling";
+  const peakDb = dbfs(peak);
   return {
     profile: {
       duration_seconds: raw.length / sampleRate, rms_dbfs: dbfs(rms),
       dominant_frequency_hz: quiet ? null : strongest * RATE / FFT_SIZE,
       spectral_centroid_hz: quiet ? null : weighted / totalEnergy,
       clipping_ratio: clipped / raw.length,
+      peak_dbfs: peakDb, band_energy: bands, pattern,
     },
-    peakDb: dbfs(peak),
+    peakDb,
     bands,
-    pattern: quiet ? "Quiet" : bands[2] > 0.55 ? "High-frequency / hiss" :
-      Math.max(...levels) - Math.min(...levels) > 10 ? "Variable / rattling" : "Steady",
+    pattern: acousticPatternLabels[pattern],
   };
 }
 

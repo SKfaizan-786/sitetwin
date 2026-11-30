@@ -4,9 +4,10 @@ import { Camera, LocateFixed, Mic, Send, UploadCloud, X } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Button } from "./ui/button";
 import { acousticFeatures, captureAudio, captureGps, type AcousticCapture } from "@/lib/audio";
-import { confirmZone, submitReport } from "@/lib/api";
-import type { AcousticProfile, Danger, GPS, Report, ZoneTag } from "@/lib/contracts";
+import { api, confirmZone, submitReport } from "@/lib/api";
+import type { AcousticProfile, Danger, GPS, Report, TriageProgress, ZoneTag } from "@/lib/contracts";
 import { floorLabels, zoneSeeds } from "@/lib/zones";
+import { TriageStepper } from "./triage-progress";
 
 const samples = [
   {name: "Electrical", slug: "electrical", zoneIndex: 0, frequency: 125},
@@ -51,6 +52,8 @@ export function Intake() {
   const [error, setError] = useState("");
   const [result, setResult] = useState<Report | null>(null);
   const [retake, setRetake] = useState(false);
+  const [watch, setWatch] = useState<{id: string; minRevision: number} | null>(null);
+  const [progress, setProgress] = useState<TriageProgress | null>(null);
   const request = useRef<FormData | null>(null);
   const capture = useRef<AbortController | null>(null);
   const gpsAttempt = useRef(0);
@@ -66,6 +69,28 @@ export function Intake() {
     return () => URL.revokeObjectURL(url);
   }, [photo]);
   useEffect(() => () => capture.current?.abort(), []);
+  useEffect(() => {
+    if (!watch) return;
+    const {id, minRevision} = watch;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      try {
+        const next = await api<TriageProgress>("incidents/" + id + "/progress", {signal: controller.signal});
+        if (controller.signal.aborted) return;
+        if (next.report.evidence_revision >= minRevision) {
+          setProgress(next);
+          setResult((current) => current?.incident_id === id && !sending.current ? next.report : current);
+          if (next.finished) return;
+        }
+      } catch {
+        // The incident might not exist yet while the image is uploading.
+      }
+      if (!controller.signal.aborted) timer = setTimeout(poll, 750);
+    }
+    timer = setTimeout(poll, 250);
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [watch]);
 
   function changePhoto(file?: File) {
     if (!file) return;
@@ -140,9 +165,14 @@ export function Intake() {
       request.current ??= reportData(zone, retake && result ? result.incident_id : crypto.randomUUID(), {
         photo, acoustic: audio?.profile, gps, danger, retake: retake ? crypto.randomUUID() : undefined,
       });
-      setResult(await submitReport(request.current));
+      const id = String(request.current.get("incident_id"));
+      setProgress(null);
+      setWatch({id, minRevision: retake && result ? result.evidence_revision + 1 : result?.evidence_revision ?? 0});
+      const accepted = await submitReport(request.current);
+      setResult(accepted);
       setRetake(false);
     } catch (err) {
+      setWatch(null);
       setError(err instanceof Error ? err.message : "Could not submit the report.");
     } finally { setBusy(false); sending.current = false; }
   }
@@ -157,6 +187,7 @@ export function Intake() {
 
   function newCapture(isRetake: boolean) {
     request.current = null;
+    setWatch(null); setProgress(null);
     setPhoto(null); setPreview(""); setError(""); setRetake(isRetake);
     if (!isRetake) { setResult(null); setGps(null); setGpsMessage(""); setAudio(null); setAudioMessage(""); setWave([]); setLevel(0); setDanger(""); setFloor(""); setZoneId(""); }
   }
@@ -165,6 +196,7 @@ export function Intake() {
     <h2>Report received</h2>
     <p className="muted">Incident <span className="mono">{result.incident_id}</span></p>
     <p>{result.priority && <strong>{result.priority} · </strong>}{result.status.replaceAll("_", " ")}{result.reason ? " · " + result.reason.replaceAll("_", " ") : ""}</p>
+    {(progress || result.status === "reported") && <TriageStepper progress={progress}/>}
     {error && <p role="alert" className="error">{error}</p>}
     <div className="button-row">
       {result.zone_confirmation_required && result.reason === "zone_confirmation_required" &&
@@ -176,6 +208,7 @@ export function Intake() {
   </section>;
 
   return <form className="intake-grid" onSubmit={send}>
+    {(busy || progress) && <TriageStepper progress={progress}/>}
     <fieldset disabled={busy || loadingSample} className="panel intake-form">
       <h2>{retake ? "Replace photo" : "Site evidence"}</h2>
       <p className="muted">Capture the affected equipment or area.</p>

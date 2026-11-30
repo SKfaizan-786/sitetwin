@@ -43,12 +43,16 @@ The API worker sweeps for due P1s every `SLA_POLL_SECONDS` and resumes interrupt
 | --- | --- | --- |
 | `GET /health` | Public | Checks database and authenticated MCP connectivity. Returns 503 when either is unavailable. |
 | `POST /api/v1/reports` | Resident, guard, or manager | Accepts new reports and retakes. Returns the stored status, decision branch, and whether zone confirmation is needed. A durable report still processing returns 202. |
+| `GET /api/v1/incidents/{incident_id}/progress` | Original reporter or manager | Reads the current run's sensor, retrieval, work-order, and twin progress without exposing raw traces. |
 | `POST /api/v1/incidents/{incident_id}/confirm-zone` | Original reporter or manager | Confirms the recorded indoor tag and resumes triage for a report held by a GPS mismatch. |
 | `POST /api/v1/incidents/{incident_id}/review` | Manager | Reruns or dismisses a review draft, or resolves an issued order. |
 | `GET /api/v1/twin/zones` | Manager | Lists zones with projection state, active incidents, UTC deadlines, and the server clock. |
 | `GET /api/v1/twin/stream` | Manager | Streams a current snapshot and subsequent order, zone, and escalation changes. |
 | `GET /api/v1/work-orders` | Manager or technician | Lists manager-visible reports and work orders or the technician's assigned orders. Supports `limit` and `offset`. |
+| `GET /api/v1/work-orders/{id}/detail` | Manager or assigned technician | Reads the display code, roster details, retained acoustic summary, runtime model, and stored versions of grounded SOP excerpts. |
+| `GET /api/v1/work-orders/{id}/thumbnail` | Manager or assigned technician | Serves a private, non-cacheable JPEG up to 480 pixels on its longest edge while the normalized photo is retained. |
 | `POST /api/v1/work-orders/{id}/acknowledge` | Manager or assigned technician | Records the first acknowledgment transactionally with the same lock order as the escalation tool. |
+| `POST /api/v1/work-orders/{id}/simulate-sla-breach` | Manager | Requires `ENABLE_DEMO_SLA_SIMULATION=true`. Makes an issued, unacknowledged P1 overdue and runs the real MCP sweep for that order. |
 | `GET /api/v1/incidents/{incident_id}/traces` | Manager | Lists ordered assessment summaries, retrieval receipts, policy decisions, and MCP tool outcomes. |
 | `POST /api/v1/sla/sweep` | Internal | Runs the same due-P1 sweep and zone reconciliation as the CLI. |
 
@@ -59,6 +63,8 @@ Send `Authorization: Bearer <token>`. Generate a fresh `incident_id` (UUID) and 
 In JSON, `photo` contains plain base64 of JPEG, PNG, or WebP bytes. In multipart, use the same field names with `photo` as a file part and encode nested `gps` and `acoustic_profile` as JSON strings. The photo limit is 5 MiB. Missing or unusable photos can still accompany an immediate-danger report. `immediate_danger` accepts `smoke_at_motor`, `smoke_at_air_handler`, `flooding_near_electrical`, or `falling_material`.
 
 Omit `acoustic_profile` or `gps` when permission is declined. The acoustic profile contains `duration_seconds`, `rms_dbfs`, `dominant_frequency_hz`, `spectral_centroid_hz`, and `clipping_ratio`. GPS takes `lat` and `lng`. Set `SITE_LATITUDE`, `SITE_LONGITUDE`, and optionally `SITE_RADIUS_METERS` to compare GPS against the site. On mismatch, the submitter can confirm the indoor tag with `zone_confirmed=true` before submitting. Only the corroboration result is stored. The API strips photo metadata before retention and model calls.
+
+New acoustic captures can also include `peak_dbfs`, `band_energy` as three low/mid/high proportions, and `pattern` as `quiet`, `steady`, `rattling`, or `hiss`. Older reports retain their original replay hashes and show whichever features were captured.
 
 ### Confirm a zone
 

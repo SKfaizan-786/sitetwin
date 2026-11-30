@@ -9,9 +9,11 @@ export type ZoneState = "clear" | "routine" | "urgent" | "critical" | "escalated
 export type OrderStatus = "reported" | "needs_retake" | "needs_review" | "open" | "assigned" | "acknowledged" | "resolved" | "dismissed";
 export type Priority = "P1" | "P2" | "P3";
 export type Danger = "smoke_at_motor" | "smoke_at_air_handler" | "flooding_near_electrical" | "falling_material";
+export type AcousticPattern = "quiet" | "steady" | "rattling" | "hiss";
 export type AcousticProfile = {
   duration_seconds: number; rms_dbfs: number; dominant_frequency_hz: number | null;
   spectral_centroid_hz: number | null; clipping_ratio: number;
+  peak_dbfs?: number | null; band_energy?: [number, number, number] | null; pattern?: AcousticPattern | null;
 };
 export type GPS = { lat: number; lng: number };
 export type Report = {
@@ -26,6 +28,7 @@ export type Incident = {
 };
 export type Citation = { chunk_id: string; citation_id: string; version: string; section_anchor: string };
 export type WorkOrder = Incident & {
+  display_code: string;
   zone_id: string; zone_confirmation_required: boolean; domain: string | null;
   technician_id: string | null; reported_at: string; issued_at: string | null; updated_at: string;
   dispatch_ready: boolean; immediate_danger: string | null;
@@ -35,6 +38,16 @@ export type WorkOrder = Incident & {
   } | null;
   parts: { name: string; part_number: string | null; evidence_chunk_id: string }[];
   part_disposition: "supported" | "verify_on_site" | null;
+};
+export type GroundedSop = Citation & { title: string; safety: string[]; common_spares: string[]; excerpt: string };
+export type WorkOrderDetail = WorkOrder & {
+  technician: { name: string; trade: string } | null; grounded_sops: GroundedSop[];
+  acoustic_profile: AcousticProfile | null; model_name: string | null;
+  has_photo_thumbnail: boolean; can_simulate_sla_breach: boolean;
+};
+export type StepState = "waiting" | "active" | "complete" | "skipped" | "failed";
+export type TriageProgress = {
+  report: Report; sensors: StepState; sops: StepState; work_order: StepState; twin: StepState; finished: boolean;
 };
 export type Zone = ZoneTag & {
   id: string; label: string; svg_element_id: string; view_state: ZoneState;

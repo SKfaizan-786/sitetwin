@@ -40,6 +40,7 @@ class Settings(BaseModel):
     reports_per_ip: int = Field(default=10, ge=1)
     report_rate_window_seconds: int = Field(default=60, ge=1)
     sla_poll_seconds: float = Field(default=15, ge=0)
+    enable_demo_sla_simulation: bool = False
     sse_poll_seconds: float = Field(default=1, gt=0, le=5)
     site_latitude: float | None = Field(default=None, ge=-90, le=90)
     site_longitude: float | None = Field(default=None, ge=-180, le=180)
