@@ -316,6 +316,8 @@ def account_routes(repo: Repository, settings: Settings) -> APIRouter:
             password_hash=await hash_password(body.password),
         )
         try:
+            # Committing the eligible roster entry also makes matching orders
+            # with a roster-miss receipt visible to assignment recovery.
             async with repo.sessions.begin() as session:
                 session.add(tech)
                 await session.flush()

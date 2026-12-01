@@ -1,3 +1,4 @@
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
@@ -5,6 +6,7 @@ from uuid import UUID, uuid4
 import httpx
 import jwt
 import pytest
+from pydantic_ai.models.function import FunctionModel
 from sqlalchemy import func, select, update
 from test_report_pipeline import (
     ORDERS,
@@ -16,6 +18,7 @@ from test_report_pipeline import (
     fields,
     json_report,
     next_event,
+    serve,
 )
 from test_report_pipeline import db as db  # noqa: PLC0414 - pytest fixture re-export
 from test_report_pipeline import live as live  # noqa: PLC0414 - pytest fixture re-export
@@ -23,9 +26,19 @@ from test_report_pipeline import photo as photo  # noqa: PLC0414 - pytest fixtur
 
 from sitetwin_api.auth import SESSION_AUDIENCE, SESSION_ISSUER
 from sitetwin_api.intake import PhotoStore
+from sitetwin_api.main import build_pipeline, create_app
+from sitetwin_api.mcp_client import FacilityClient
 from sitetwin_api.notifications import EmailNotifier
 from sitetwin_api.repository import Repository
-from sitetwin_facility_db.models import Facility, Technician, User, WorkOrder
+from sitetwin_api.worker import recover
+from sitetwin_facility_db.models import (
+    AgentTrace,
+    EmailNotification,
+    Facility,
+    Technician,
+    User,
+    WorkOrder,
+)
 
 AUTH = "/api/v1/auth"
 FACILITY = "/api/v1/facility"
@@ -293,6 +306,81 @@ async def test_orders_and_sse_stay_in_the_authenticated_facility(live, photo):
     assert (
         await client.post(f"{ORDERS}/{incident_id}/acknowledge", headers=tech_west)
     ).json()["zone_id"] == west_zone["id"]
+
+
+@pytest.mark.parametrize("acknowledged", [False, True])
+async def test_onboarding_recovers_prior_roster_miss(live, db, photo, acknowledged):
+    client, model, sessions, _, settings = live
+    manager, _ = await signup(client, "east")
+    await add_zone(client, manager, "East pump motor")
+    data = fields() | ZONE
+    incident = UUID(data["incident_id"])
+    reply = await client.post(REPORTS, headers=manager, json=json_report(data, photo))
+    assert reply.json()["status"] == "open", reply.text
+    if acknowledged:
+        reply = await client.post(f"{ORDERS}/{incident}/acknowledge", headers=manager)
+        assert reply.json()["status"] == "acknowledged"
+
+    pipeline = build_pipeline(settings, db, FacilityClient(settings))
+    receipts = (
+        select(AgentTrace)
+        .where(
+            AgentTrace.incident_id == incident,
+            AgentTrace.event == "tool.assign_technician",
+        )
+        .order_by(AgentTrace.id)
+    )
+    async with sessions() as session:
+        miss = (await session.scalars(receipts)).one()
+        assert miss.details["outcome"] == "no_eligible_technician"
+    # Demo Building already has an eligible technician in the same trade.
+    assert await pipeline.repo.pending_assignments() == []
+
+    worker_settings = settings.model_copy(update={"sla_poll_seconds": 0.05})
+    notifier = EmailNotifier(worker_settings)
+    app = create_app(
+        worker_settings,
+        engine=db,
+        model=FunctionModel(model.respond),
+        notifier=notifier,
+    )
+    async with serve(app), client.stream("GET", STREAM, headers=manager) as stream:
+        lines = stream.aiter_lines()
+        snapshot = await next_event(lines, "snapshot")
+        assert snapshot["work_orders"][0]["technician_id"] is None
+        _, tech = await add_tech(client, manager, "east")
+        changed = await next_event(
+            lines,
+            "work_order",
+            matches=lambda row: (
+                row["id"] == str(incident) and row["technician_id"] == tech["id"]
+            ),
+        )
+        assert changed["status"] == ("acknowledged" if acknowledged else "assigned")
+        async with asyncio.timeout(5):
+            while not notifier.dry_run:
+                await asyncio.sleep(0.05)
+
+    for _ in range(2):
+        await pipeline.assign(incident, miss.run_id, roster_miss_receipt=miss.id)
+        await recover(pipeline)
+        await notifier.drain(pipeline.repo)
+    async with sessions() as session:
+        attempts = (await session.scalars(receipts)).all()
+        assert [row.details["outcome"] for row in attempts] == [
+            "no_eligible_technician",
+            "assigned",
+        ]
+        assert attempts[0].idempotency_key != attempts[1].idempotency_key
+        email = (
+            await session.scalars(
+                select(EmailNotification).where(
+                    EmailNotification.incident_id == incident
+                )
+            )
+        ).one()
+        assert email.kind == "assignment" and email.completed_at
+    assert [message["to"] for message in notifier.dry_run] == [[tech["email"]]]
 
 
 @pytest.mark.parametrize("mode", ["accepted", "dry_run", "failed"])

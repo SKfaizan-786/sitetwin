@@ -6,10 +6,11 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 from uuid import UUID, uuid4
 
-from sqlalchemy import DateTime, func, or_, select, text
+from sqlalchemy import DateTime, and_, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+from sqlalchemy.orm import aliased
 
 from sitetwin_api.assessment import DecisionSummary
 from sitetwin_api.intake import Evidence, PhotoStore, PreparedReport, ZoneTag
@@ -18,7 +19,13 @@ from sitetwin_contracts.decisions import (
     APPROVED_DECISION_EVENT,
     ApprovedWorkOrderDecision,
 )
-from sitetwin_facility_db.models import DEMO_FACILITY_ID, AgentTrace, WorkOrder, Zone
+from sitetwin_facility_db.models import (
+    DEMO_FACILITY_ID,
+    AgentTrace,
+    Technician,
+    WorkOrder,
+    Zone,
+)
 
 INTAKE_EVENT = "intake.received"
 REVIEW_EVENT = "manager.review"
@@ -609,12 +616,32 @@ class Repository:
                 )
             )
 
-    async def pending_assignments(self) -> list[tuple[UUID, UUID | None, bool]]:
-        attempts = select(AgentTrace.id).where(
-            AgentTrace.incident_id == WorkOrder.id,
-            AgentTrace.event == "tool.assign_technician",
+    async def pending_assignments(
+        self,
+    ) -> list[tuple[UUID, UUID | None, int | None, str | None]]:
+        latest_attempt = (
+            select(AgentTrace.id)
+            .where(
+                AgentTrace.incident_id == WorkOrder.id,
+                AgentTrace.event == "tool.assign_technician",
+            )
+            .order_by(AgentTrace.id.desc())
+            .limit(1)
+            .correlate(WorkOrder)
+            .scalar_subquery()
         )
-        held = AgentTrace.details["outcome"].as_string() == "dispatch_held"
+        eligible_roster = (
+            select(Technician.id)
+            .where(
+                Technician.facility_id == WorkOrder.facility_id,
+                Technician.trade == WorkOrder.domain,
+                Technician.active.is_(True),
+                Technician.on_duty.is_(True),
+            )
+            .exists()
+        )
+        receipt = aliased(AgentTrace)
+        outcome = receipt.details["outcome"].as_string()
         async with self.sessions() as session:
             return (
                 (
@@ -622,14 +649,22 @@ class Repository:
                         select(
                             WorkOrder.id,
                             WorkOrder.run_id,
-                            attempts.where(held).exists(),
+                            receipt.id,
+                            outcome,
                         )
+                        .outerjoin(receipt, receipt.id == latest_attempt)
                         .where(
                             WorkOrder.status.in_(("open", "acknowledged")),
                             WorkOrder.issued_at.is_not(None),
                             WorkOrder.dispatch_ready.is_(True),
                             WorkOrder.technician_id.is_(None),
-                            ~attempts.where(~held).exists(),
+                            or_(
+                                receipt.id.is_(None),
+                                outcome == "dispatch_held",
+                                and_(
+                                    outcome == "no_eligible_technician", eligible_roster
+                                ),
+                            ),
                         )
                         .order_by(WorkOrder.reported_at, WorkOrder.id)
                     )

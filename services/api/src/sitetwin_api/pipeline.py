@@ -243,10 +243,14 @@ class Pipeline:
         run_id: UUID | None,
         *,
         previously_held: bool = False,
+        roster_miss_receipt: int | None = None,
     ) -> None:
         # A held receipt from an earlier deployment is immutable. Use a second
         # stable key for recovery once the order has become eligible.
         operation = "assign_after_hold" if previously_held else "assign_technician"
+        if roster_miss_receipt is not None:
+            # Workers observing the same committed miss share one retry key.
+            operation = f"assign_after_roster_miss:{roster_miss_receipt}"
         await self.tool(
             incident_id,
             run_id,

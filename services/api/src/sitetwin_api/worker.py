@@ -39,9 +39,16 @@ async def sweep(pipeline: Pipeline, *, target: UUID | None = None) -> SweepResul
 
 async def recover(pipeline: Pipeline) -> None:
     repo = pipeline.repo
-    for incident_id, run_id, previously_held in await repo.pending_assignments():
+    for incident_id, run_id, receipt_id, outcome in await repo.pending_assignments():
         try:
-            await pipeline.assign(incident_id, run_id, previously_held=previously_held)
+            await pipeline.assign(
+                incident_id,
+                run_id,
+                previously_held=outcome == "dispatch_held",
+                roster_miss_receipt=receipt_id
+                if outcome == "no_eligible_technician"
+                else None,
+            )
         except ToolFailure:
             pass
     for incident_id in await repo.pending_reports():
