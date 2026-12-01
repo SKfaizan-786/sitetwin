@@ -239,7 +239,11 @@ def normalize_photo(raw: bytes | None) -> tuple[bytes | None, PhotoIssue | None]
 
 
 def prepare(
-    fields: ReportFields, raw: bytes | None, settings: Settings
+    fields: ReportFields,
+    raw: bytes | None,
+    settings: Settings,
+    *,
+    use_demo_geofence: bool = True,
 ) -> PreparedReport:
     payload = fields.model_dump(mode="json")
     if fields.acoustic_profile is not None:
@@ -255,7 +259,9 @@ def prepare(
             fields.model_dump(include=set(ZoneTag.model_fields))
         ),
         acoustic_profile=fields.acoustic_profile,
-        gps_status=corroborate(fields.gps, settings),
+        gps_status=corroborate(fields.gps, settings)
+        if use_demo_geofence
+        else "unavailable",
         zone_confirmed=fields.zone_confirmed,
         immediate_danger=fields.immediate_danger,
         photo_issue=issue,

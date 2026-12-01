@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 from uuid import UUID
 
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sitetwin_contracts.decisions import (
@@ -26,6 +26,7 @@ from sitetwin_contracts.mcp import (
 )
 from sitetwin_facility_db.models import (
     AgentTrace,
+    EmailNotification,
     SopChunk,
     Technician,
     WorkOrder,
@@ -108,6 +109,7 @@ class OrderOperations:
                 technician_id = await session.scalar(
                     select(Technician.id)
                     .where(
+                        Technician.facility_id == order.facility_id,
                         Technician.trade == order.domain,
                         Technician.active.is_(True),
                         Technician.on_duty.is_(True),
@@ -124,6 +126,11 @@ class OrderOperations:
                         order.status = "assigned"
                     order.updated_at = await self.transactions.now(session)
                     zone.projection_dirty = True
+                    session.add(
+                        EmailNotification(
+                            incident_id=order.id, run_id=order.run_id, kind="assignment"
+                        )
+                    )
             return AssignTechnicianOut(
                 work_order_id=order.id, outcome=outcome, technician_id=technician_id
             )
@@ -141,6 +148,7 @@ class OrderOperations:
                     select(WorkOrder.id, WorkOrder.priority, WorkOrder.escalated_at)
                     .where(
                         WorkOrder.zone_id == zone.id,
+                        WorkOrder.facility_id == zone.facility_id,
                         WorkOrder.issued_at.is_not(None),
                         WorkOrder.status.in_(ACTIVE_STATUSES),
                     )
@@ -188,6 +196,11 @@ class OrderOperations:
             elif outcome == "escalated":
                 escalated_at = order.escalated_at = order.updated_at = now
                 zone.projection_dirty = True
+                session.add(
+                    EmailNotification(
+                        incident_id=order.id, run_id=order.run_id, kind="sla_escalation"
+                    )
+                )
                 session.add(
                     AgentTrace(
                         incident_id=order.id,
@@ -281,7 +294,12 @@ async def _verify_grounding(
         (
             await session.execute(
                 select(SopChunk.id, SopChunk.body).where(
-                    SopChunk.id.in_(approved_ids), SopChunk.domain == decision.domain
+                    SopChunk.id.in_(approved_ids),
+                    SopChunk.domain == decision.domain,
+                    or_(
+                        SopChunk.facility_id.is_(None),
+                        SopChunk.facility_id == order.facility_id,
+                    ),
                 )
             )
         )

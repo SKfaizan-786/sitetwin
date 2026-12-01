@@ -6,6 +6,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
@@ -13,10 +14,12 @@ from pydantic_ai.models import Model
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from sitetwin_api.accounts import account_routes
 from sitetwin_api.assessment import build_agent, configured_model
 from sitetwin_api.auth import ReportRateLimiter, allow
 from sitetwin_api.intake import JSONReport, PhotoStore, ZoneTag, parse_report, prepare
 from sitetwin_api.mcp_client import FacilityClient, ToolFailure
+from sitetwin_api.notifications import EmailNotifier
 from sitetwin_api.pipeline import Pipeline
 from sitetwin_api.repository import (
     MissingRecord,
@@ -38,6 +41,7 @@ from sitetwin_api.views import (
 from sitetwin_api.worker import SweepResult, periodic, recover, sweep
 from sitetwin_contracts.mcp import Contract
 from sitetwin_facility_db.database import database_engine
+from sitetwin_facility_db.models import DEMO_FACILITY_ID
 
 logger = logging.getLogger(__name__)
 Reporter = Annotated[Principal, Depends(allow("resident", "guard", "manager"))]
@@ -73,6 +77,7 @@ def create_app(
     engine: AsyncEngine | None = None,
     model: Model | None = None,
     mcp: FacilityClient | None = None,
+    notifier: EmailNotifier | None = None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
     owns_engine = engine is None
@@ -81,6 +86,7 @@ def create_app(
     pipeline = build_pipeline(settings, engine, mcp or FacilityClient(settings), model)
     views = ReadViews(pipeline.repo)
     rate_limit = ReportRateLimiter(settings)
+    notifier = notifier if notifier is not None else EmailNotifier(settings)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -92,6 +98,11 @@ def create_app(
                 ),
                 asyncio.create_task(
                     periodic(lambda: recover(pipeline), settings.sla_poll_seconds)
+                ),
+                asyncio.create_task(
+                    periodic(
+                        lambda: notifier.drain(pipeline.repo), settings.sla_poll_seconds
+                    )
                 ),
             ]
         try:
@@ -105,6 +116,8 @@ def create_app(
 
     app = FastAPI(title="SiteTwin API", version="1.0.0", lifespan=lifespan)
     app.state.settings = settings
+    app.state.repo = pipeline.repo
+    app.include_router(account_routes(pipeline.repo, settings))
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.web_origins,
@@ -121,6 +134,20 @@ def create_app(
     async def state_conflict(request: Request, error: StateConflict) -> JSONResponse:
         return JSONResponse(
             {"detail": "Submission or order state conflicts"}, status_code=409
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_input(
+        request: Request, error: RequestValidationError
+    ) -> JSONResponse:
+        return JSONResponse(
+            {
+                "detail": [
+                    {"loc": item["loc"], "msg": item["msg"], "type": item["type"]}
+                    for item in error.errors()
+                ]
+            },
+            status_code=422,
         )
 
     @app.exception_handler(SQLAlchemyError)
@@ -182,15 +209,23 @@ def create_app(
         """Submit a facility incident or retry a capture using a new submission ID."""
         rate_limit.check(request)
         fields, photo = await parse_report(request)
-        prepared = await asyncio.to_thread(prepare, fields, photo, settings)
-        run = await pipeline.repo.register(prepared, principal.subject)
+        prepared = await asyncio.to_thread(
+            prepare,
+            fields,
+            photo,
+            settings,
+            use_demo_geofence=principal.facility_id == DEMO_FACILITY_ID,
+        )
+        run = await pipeline.repo.register(
+            prepared, principal.subject, principal.facility_id
+        )
         if run:
             try:
                 await pipeline.triage(run, prepared.photo)
             except ToolFailure:
                 # The durable draft or issued order can be recovered by the worker.
                 logger.warning("Report pipeline paused after an MCP failure")
-        result = await views.report(fields.incident_id)
+        result = await views.report(fields.incident_id, principal)
         if result.status == "reported":
             response.status_code = 202
         return result
@@ -220,7 +255,7 @@ def create_app(
                     await pipeline.resume(action)
             except ToolFailure:
                 logger.warning("Confirmed report pipeline paused after an MCP failure")
-        result = await views.report(incident_id)
+        result = await views.report(incident_id, principal)
         if result.status == "reported":
             response.status_code = 202
         return result
@@ -238,7 +273,7 @@ def create_app(
     ) -> ReportView:
         """Rerun or dismiss a review draft, rerun a held P1 order, or resolve an issued order."""
         run, project_zone = await pipeline.repo.review(
-            incident_id, review.request_id, review.action
+            incident_id, review.request_id, review.action, principal.facility_id
         )
         try:
             if run:
@@ -247,7 +282,7 @@ def create_app(
                 await pipeline.project(incident_id, None)
         except ToolFailure:
             logger.warning("Manager review follow-up paused after an MCP failure")
-        result = await views.report(incident_id)
+        result = await views.report(incident_id, principal)
         if result.status == "reported":
             response.status_code = 202
         return result
@@ -255,7 +290,7 @@ def create_app(
     @app.get("/api/v1/twin/zones", tags=["Twin"])
     async def zones(principal: Manager) -> ZoneList:
         """Read zone severity, active incidents, and UTC acknowledgement deadlines."""
-        return await views.snapshot(include_orders=False)
+        return await views.snapshot(principal.facility_id, include_orders=False)
 
     @app.get(
         "/api/v1/twin/stream",
@@ -266,7 +301,7 @@ def create_app(
     async def stream(principal: Manager) -> StreamingResponse:
         """Stream a fresh snapshot and persisted zone, order, and escalation changes."""
         return StreamingResponse(
-            views.stream(settings.sse_poll_seconds),
+            views.stream(settings.sse_poll_seconds, principal.facility_id),
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache, no-transform",
@@ -281,10 +316,7 @@ def create_app(
         offset: Annotated[int, Query(ge=0)] = 0,
     ) -> list[OrderView]:
         """List orders and report drafts visible to the authenticated actor."""
-        technician_id = (
-            UUID(principal.subject) if principal.role == "technician" else None
-        )
-        return await views.orders(technician_id, limit, offset)
+        return await views.orders(principal, limit, offset)
 
     @app.post("/api/v1/work-orders/{id}/acknowledge", tags=["Work orders"])
     async def acknowledge(id: UUID, principal: OrderUser) -> OrderView:
@@ -323,9 +355,12 @@ def create_app(
         id: UUID, principal: Manager, response: Response
     ) -> SweepResult:
         """In demo mode, make one unacknowledged P1 overdue and run the MCP sweep."""
-        if not settings.enable_demo_sla_simulation:
+        if (
+            not settings.enable_demo_sla_simulation
+            or principal.facility_id != DEMO_FACILITY_ID
+        ):
             raise MissingRecord
-        await pipeline.repo.backdate_demo_sla(id)
+        await pipeline.repo.backdate_demo_sla(id, principal.facility_id)
         result = await sweep(pipeline, target=id)
         if result.failures:
             response.status_code = 503
@@ -339,7 +374,7 @@ def create_app(
     @app.get("/api/v1/incidents/{incident_id}/traces", tags=["Incidents"])
     async def traces(incident_id: UUID, principal: Manager) -> list[TraceView]:
         """Read the incident's ordered assessment summaries and MCP receipts."""
-        return await views.traces(incident_id)
+        return await views.traces(incident_id, principal)
 
     @app.post("/api/v1/sla/sweep", tags=["Internal"])
     async def sla_sweep(principal: Internal, response: Response) -> SweepResult:

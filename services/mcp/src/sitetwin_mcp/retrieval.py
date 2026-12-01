@@ -1,9 +1,10 @@
 import asyncio
 import math
 import re
+from uuid import UUID
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
@@ -61,7 +62,9 @@ class SopRetrieval:
             if order.evidence_revision != revision:
                 raise OperationError("CONFLICT")
 
-            rows = await self._ranked_chunks(session, request, vector)
+            rows = await self._ranked_chunks(
+                session, request, vector, order.facility_id
+            )
             hits = [
                 SopHit(
                     chunk_id=chunk.id,
@@ -90,9 +93,16 @@ class SopRetrieval:
             return SearchFacilitySopsOut(hits=hits)
 
     async def _ranked_chunks(
-        self, session: AsyncSession, request: SearchFacilitySopsIn, vector: list[float]
+        self,
+        session: AsyncSession,
+        request: SearchFacilitySopsIn,
+        vector: list[float],
+        facility_id: UUID,
     ) -> list[tuple[SopChunk, float]]:
-        candidates = select(SopChunk).where(SopChunk.active.is_(True))
+        candidates = select(SopChunk).where(
+            SopChunk.active.is_(True),
+            or_(SopChunk.facility_id.is_(None), SopChunk.facility_id == facility_id),
+        )
         if request.domain is not None:
             candidates = candidates.where(SopChunk.domain == request.domain)
         mismatch = candidates.where(SopChunk.embedding_model != self.embedder.identity)

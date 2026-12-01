@@ -8,11 +8,14 @@ from dotenv import load_dotenv
 from pydantic import (
     BaseModel,
     Field,
+    HttpUrl,
     IPvAnyAddress,
     SecretStr,
     StringConstraints,
     model_validator,
 )
+
+from sitetwin_facility_db.models import DEMO_FACILITY_ID
 
 Role = Literal["resident", "guard", "manager", "technician", "internal"]
 
@@ -20,6 +23,8 @@ Role = Literal["resident", "guard", "manager", "technician", "internal"]
 class Principal(BaseModel):
     role: Role
     subject: Annotated[str, StringConstraints(min_length=1, max_length=120)]
+    facility_id: UUID = DEMO_FACILITY_ID
+    user_id: UUID | None = None
 
     @model_validator(mode="after")
     def technician_identity(self) -> "Principal":
@@ -33,6 +38,9 @@ class Settings(BaseModel):
     mcp_auth_token: SecretStr
     session_secret: SecretStr
     auth_tokens: dict[SecretStr, Principal]
+    resend_api_key: SecretStr | None = None
+    resend_from_email: str = ""
+    app_base_url: HttpUrl = HttpUrl("http://localhost:3000")
     web_origins: list[str] = ["http://localhost:3000"]
     forwarded_allow_ips: frozenset[IPvAnyAddress] = frozenset()
     upload_dir: Path = Path("./uploads")
@@ -56,6 +64,19 @@ class Settings(BaseModel):
             or any(not key.get_secret_value().strip() for key in self.auth_tokens)
         ):
             raise ValueError("Authentication secrets must be nonempty")
+        if self.resend_api_key and not self.resend_from_email.strip():
+            raise ValueError("RESEND_FROM_EMAIL is required when Resend is configured")
+        if (
+            self.app_base_url.username
+            or self.app_base_url.query
+            or self.app_base_url.fragment
+        ):
+            raise ValueError("APP_BASE_URL must be a public application URL")
+        if any(
+            p.user_id is not None or p.facility_id != DEMO_FACILITY_ID
+            for p in self.auth_tokens.values()
+        ):
+            raise ValueError("Static bearer tokens belong to the demo facility")
         return self
 
     @classmethod

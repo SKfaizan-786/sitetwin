@@ -5,24 +5,63 @@ from math import ceil
 from secrets import compare_digest
 from time import monotonic
 from typing import Annotated
+from uuid import UUID
 
+import jwt
 from fastapi import Depends, HTTPException, Request, Security
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from sitetwin_api.settings import Principal, Role, Settings
+from sitetwin_facility_db.models import User
 
 bearer = HTTPBearer(auto_error=False)
+SESSION_SECONDS = 8 * 60 * 60
+SESSION_ISSUER = "sitetwin-api"
+SESSION_AUDIENCE = "sitetwin-session"
 
 
-def authenticated(
+def session_key(settings: Settings) -> str | None:
+    key = settings.session_secret.get_secret_value()
+    return key if len(key.strip().encode()) >= 32 else None
+
+
+def user_principal(user: User) -> Principal:
+    return Principal(
+        role=user.role,
+        subject=str(user.technician_id or user.id),
+        facility_id=user.facility_id,
+        user_id=user.id,
+    )
+
+
+async def authenticated(
     request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Security(bearer)],
 ) -> Principal:
     if credentials:
+        settings = request.app.state.settings
         supplied = credentials.credentials.encode()
-        for token, principal in request.app.state.settings.auth_tokens.items():
+        for token, principal in settings.auth_tokens.items():
             if compare_digest(supplied, token.get_secret_value().encode()):
                 return principal
+        if (key := session_key(settings)) and len(supplied) <= 2048:
+            try:
+                claims = jwt.decode(
+                    credentials.credentials,
+                    key,
+                    algorithms=["HS256"],
+                    issuer=SESSION_ISSUER,
+                    audience=SESSION_AUDIENCE,
+                    options={"require": ["sub", "exp", "iat"]},
+                )
+                user_id = UUID(claims["sub"])
+            except (jwt.InvalidTokenError, ValueError):
+                pass
+            else:
+                async with request.app.state.repo.sessions() as session:
+                    user = await session.get(User, user_id)
+                    if user is not None:
+                        return user_principal(user)
     raise HTTPException(401, "Authentication required", {"WWW-Authenticate": "Bearer"})
 
 
@@ -45,9 +84,14 @@ def normalize_address(
 
 
 class ReportRateLimiter:
-    def __init__(self, settings: Settings) -> None:
-        self.limit = settings.reports_per_ip
-        self.window = settings.report_rate_window_seconds
+    def __init__(self, settings: Settings, *, credentials: bool = False) -> None:
+        self.limit = 10 if credentials else settings.reports_per_ip
+        self.window = 60 if credentials else settings.report_rate_window_seconds
+        self.detail = (
+            "Authentication rate limit exceeded"
+            if credentials
+            else "Report rate limit exceeded"
+        )
         self.trusted_proxies = {
             normalize_address(address) for address in settings.forwarded_allow_ips
         }
@@ -69,7 +113,7 @@ class ReportRateLimiter:
         if len(hits) >= self.limit:
             raise HTTPException(
                 429,
-                "Report rate limit exceeded",
+                self.detail,
                 {"Retry-After": str(ceil(hits[0] + self.window - now))},
             )
         hits.append(now)

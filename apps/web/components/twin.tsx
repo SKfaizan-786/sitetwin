@@ -18,7 +18,7 @@ const floorFilters = [
   {label: "Terrace", codes: ["T"]},
 ];
 
-export function Twin() {
+export function Twin({facilityName = "Demo Building", demo = true}: {facilityName?: string; demo?: boolean}) {
   const {zones, orders, selectedZone, selectZone, clockOffset, connection} = useTwin();
   const [orderId, setOrderId] = useState<string | null>(null);
   const [floorFilter, setFloorFilter] = useState(0);
@@ -29,12 +29,12 @@ export function Twin() {
     return () => controller.abort();
   }, []);
 
-  const zone = zones.find((row) => row.id === selectedZone) ?? zoneSeeds.find((row) => row.id === selectedZone);
+  const zone = zones.find((row) => row.id === selectedZone) ?? (demo ? zoneSeeds.find((row) => row.id === selectedZone) : undefined);
   const zoneOrders = orders.filter((order) => order.zone_id === zone?.id);
   const selectedOrder = zoneOrders.find((row) => row.id === orderId) ?? zoneOrders[0];
   const waiting = orders.filter((order) => ["reported", "needs_review", "needs_retake"].includes(order.status)
     || (order.status === "open" && !order.technician_id));
-  const live = zones.length > 0;
+  const live = zones.length > 0 || connection === "live";
   const counts = [
     {label: "Monitored zones", value: live ? zones.length : "—", Icon: Layers3},
     {label: "Active work orders", value: live ? orders.filter((row) => row.issued_at).length : "—", Icon: ClipboardCheck},
@@ -51,13 +51,20 @@ export function Twin() {
     </div>)}</div>
     <div className="dashboard-grid">
       <section className="panel map-panel">
-        <div className="panel-heading row"><div><h2>Building overview</h2><p>Demo Building</p></div>
+        <div className="panel-heading row"><div><h2>Building overview</h2><p>{facilityName}</p></div>
           <span className={"connection " + connection}><Radio size={15}/>{connectionLabels[connection]}</span></div>
-        <div className="floor-filters" role="group" aria-label="Filter floor plan">
+        {demo ? <><div className="floor-filters" role="group" aria-label="Filter floor plan">
           {floorFilters.map(({label}, index) => <button key={label} type="button" aria-pressed={index === floorFilter}
             onClick={() => setFloorFilter(index)}>{label}</button>)}
         </div>
         <FloorPlan zones={zones} selected={selectedZone} floors={floorFilters[floorFilter].codes} offset={clockOffset} onSelect={visit}/>
+        </> : <div className="queue-list">
+          {zones.map((entry) => <button key={entry.id} className="queue-item" onClick={() => visit(entry.id)}>
+            <i className={"dot state-" + entry.view_state}/>
+            <span><strong>{entry.label}</strong><small>{entry.building_code} / {entry.floor_code} · {statusLabels[entry.view_state]}</small></span>
+          </button>)}
+          {live && zones.length === 0 && <p className="muted">No zones have been added.</p>}
+        </div>}
         <div className="legend">{(["clear","routine","urgent","critical","escalated"] as const).map((state) =>
           <span key={state}><i className={"dot state-" + state}/>{statusLabels[state]}</span>
         )}</div>
@@ -76,7 +83,7 @@ export function Twin() {
         </button>)}</div>
       </aside>
     </div>
-    {zone && <Sheet title={zone.label} description={floorLabels[zone.floor_code] + " · Demo Building"} onClose={() => selectZone(null)}>
+    {zone && <Sheet title={zone.label} description={demo ? (floorLabels[zone.floor_code] ?? zone.floor_code) + " · " + facilityName : zone.building_code + " / " + zone.floor_code + " · " + facilityName} onClose={() => selectZone(null)}>
       {!selectedOrder && <p className="muted">No active work orders or reports in this zone.</p>}
       {zoneOrders.length > 1 && <label>Incident<select value={selectedOrder?.id} onChange={(e) => setOrderId(e.target.value)}>
         {zoneOrders.map((entry) => <option key={entry.id} value={entry.id}>{entry.priority ?? "Draft"} · {readable(entry.status)} · {entry.display_code}</option>)}

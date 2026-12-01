@@ -57,7 +57,7 @@ class Transactions:
         order = await session.get(WorkOrder, order_id, with_for_update=True)
         if zone is None or order is None:
             raise OperationError("NOT_FOUND")
-        if order.zone_id != zone.id:
+        if order.zone_id != zone.id or order.facility_id != zone.facility_id:
             raise OperationError("CONFLICT")
         return zone, order
 

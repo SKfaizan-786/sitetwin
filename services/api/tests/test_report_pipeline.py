@@ -270,7 +270,7 @@ async def live(db, tmp_path):
             settings = Settings(
                 mcp_url=f"{mcp_url}/mcp",
                 mcp_auth_token=MCP_TOKEN,
-                session_secret="synthetic-receipt-secret",
+                session_secret="synthetic-receipt-secret-for-testing",
                 auth_tokens={
                     f"synthetic-{role}-token": {"role": role, "subject": role}
                     for role in ("resident", "guard", "manager", "internal")

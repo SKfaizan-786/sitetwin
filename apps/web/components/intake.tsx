@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Button } from "./ui/button";
 import { acousticFeatures, captureAudio, captureGps, type AcousticCapture } from "@/lib/audio";
 import { api, confirmZone, submitReport } from "@/lib/api";
-import type { AcousticProfile, Danger, GPS, Report, TriageProgress, ZoneTag } from "@/lib/contracts";
+import type { AcousticProfile, Danger, GPS, Report, TriageProgress, Zone, ZoneTag } from "@/lib/contracts";
 import { floorLabels, zoneSeeds } from "@/lib/zones";
 import { TriageStepper } from "./triage-progress";
 
@@ -33,9 +33,11 @@ export function reportData(tag: ZoneTag, incident: string, options: {
   return data;
 }
 
-export function Intake() {
+export function Intake({demo = true}: {demo?: boolean}) {
   const [photo, setPhoto] = useState<File | null>(null);
   const [preview, setPreview] = useState("");
+  const [tenantZones, setTenantZones] = useState<Zone[]>([]);
+  const [building, setBuilding] = useState(demo ? "demo" : "");
   const [floor, setFloor] = useState("");
   const [zoneId, setZoneId] = useState("");
   const [danger, setDanger] = useState<Danger | "">("");
@@ -60,7 +62,20 @@ export function Intake() {
   const sending = useRef(false);
   const camera = useRef<HTMLInputElement>(null);
   const upload = useRef<HTMLInputElement>(null);
-  const zone = zoneSeeds.find(({id}) => id === zoneId);
+  const zones = demo ? zoneSeeds : tenantZones;
+  const zone = zones.find(({id}) => id === zoneId);
+  const buildings = [...new Set(zones.map(({building_code}) => building_code))];
+  const floors = demo ? ["B", "G", "1", "2", "3", "T"] :
+    [...new Set(zones.filter((entry) => entry.building_code === building).map(({floor_code}) => floor_code))];
+
+  useEffect(() => {
+    if (demo) return;
+    const controller = new AbortController();
+    void api<{zones: Zone[]}>("twin/zones", {signal: controller.signal})
+      .then(({zones}) => setTenantZones(zones))
+      .catch(() => { if (!controller.signal.aborted) setError("Could not load facility zones."); });
+    return () => controller.abort();
+  }, [demo]);
 
   useEffect(() => {
     if (!photo) return;
@@ -227,7 +242,7 @@ export function Intake() {
         <input type="file" accept="image/jpeg,image/png,image/webp" ref={upload}
           hidden aria-label="Upload evidence file" onChange={(e) => changePhoto(e.target.files?.[0])}/>
       </div>
-      {!retake && <div className="samples">
+      {demo && !retake && <div className="samples">
         <h3>Load a sample field case</h3>
         <div className="button-row">{samples.map((sample) => <Button key={sample.slug} variant="outline"
           disabled={recording || locating} onClick={() => loadSample(sample)}>{sample.name}</Button>)}</div>
@@ -248,18 +263,23 @@ export function Intake() {
     </fieldset>
     <fieldset disabled={busy || loadingSample} className="panel intake-form">
       <h2>Location</h2><p className="muted">Select the indoor location of the fault.</p>
-      <label>Building<select required defaultValue="demo"><option value="demo">Demo Building</option></select></label>
-      <label>Floor<select required value={floor} disabled={retake} onChange={(e) => {setFloor(e.target.value); setZoneId(""); request.current = null;}}>
-        <option value="">Select floor</option>{Object.entries(floorLabels).sort(([a], [b]) => ["B","G","1","2","3","T"].indexOf(a)-["B","G","1","2","3","T"].indexOf(b)).map(([code, label]) => <option key={code} value={code}>{label}</option>)}
+      <label>Building<select required value={building} disabled={retake} onChange={(e) => {
+        setBuilding(e.target.value); setFloor(""); setZoneId(""); request.current = null;
+      }}>
+        {!demo && <option value="">Select building or block</option>}
+        {buildings.map((code) => <option key={code} value={code}>{demo ? "Demo Building" : code}</option>)}
+      </select></label>
+      <label>Floor<select required value={floor} disabled={retake || !building} onChange={(e) => {setFloor(e.target.value); setZoneId(""); request.current = null;}}>
+        <option value="">Select floor</option>{floors.map((code) => <option key={code} value={code}>{demo ? floorLabels[code] : code}</option>)}
       </select></label>
       <label>Zone<select required value={zoneId} disabled={retake || !floor} onChange={(e) => {setZoneId(e.target.value); request.current = null;}}>
-        <option value="">Select zone</option>{zoneSeeds.filter((entry) => entry.floor_code === floor).map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
+        <option value="">Select zone</option>{zones.filter((entry) => entry.building_code === building && entry.floor_code === floor).map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
       </select></label>
-      <Button variant="outline" disabled={locating} onClick={location}><LocateFixed size={16}/>{locating ? "Locating…" : "Use device location"}</Button>
+      {demo && <><Button variant="outline" disabled={locating} onClick={location}><LocateFixed size={16}/>{locating ? "Locating…" : "Use device location"}</Button>
       {locating && <Button variant="ghost" onClick={() => {
         gpsAttempt.current++; setLocating(false); setGps(null); setGpsMessage("Location skipped. Use the indoor tag.");
       }}>Skip location</Button>}
-      <small role="status">{gpsMessage || "Optional · corroborates the indoor tag"}</small>
+      <small role="status">{gpsMessage || "Optional · corroborates the indoor tag"}</small></>}
       <label>Immediate hazard<select value={danger} onChange={(e) => {setDanger(e.target.value as Danger | ""); request.current = null;}}>
         <option value="">None observed</option><option value="smoke_at_motor">Smoke at motor</option>
         <option value="smoke_at_air_handler">Smoke at air handler</option>

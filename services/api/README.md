@@ -37,6 +37,28 @@ Open `http://127.0.0.1:8000/docs` for the interactive API reference. `WEB_ORIGIN
 
 The API worker sweeps for due P1s every `SLA_POLL_SECONDS` and resumes interrupted triage or assignment. For a one-shot run from cron or GitHub Actions, use `uv run sitetwin-api sla-sweep` in an environment with database and MCP connectivity. It prints JSON counts and exits nonzero if a tool call failed. `SLA_POLL_SECONDS=0` disables the in-process jobs. With jobs enabled, expired normalized photos are removed from the private `UPLOAD_DIR` after `PHOTO_RETENTION_SECONDS`. Keep that directory outside the web server's public roots and share it among API replicas that recover one another's reports.
 
+## Accounts and facility setup
+
+Each facility represents one society or customer. Use `building_code` for a tower, block, or wing inside that facility. Floors and zones share the facility's manager and technician roster. Upgrade the database before starting either service. Migration `0003_facility_tenants` assigns existing zones, technicians, and work orders to Demo Building and keeps the built-in SOPs available to all facilities.
+
+Set a random `SESSION_SECRET` of at least 32 bytes to enable account sign-in. Registration and login return `access_token`, `token_type`, `expires_in`, and `user` with the facility profile. Account session tokens expire after eight hours. The web sign-in uses a server-side proxy and an HTTP-only cookie. Static demo tokens continue to use Demo Building. The internal scheduler token processes due orders across all facilities. The demo geofence and SLA simulation apply to Demo Building.
+
+| Method and path | Authentication | Body or result |
+| --- | --- | --- |
+| `POST /api/v1/auth/register` | Public | Send `name`, `email`, `password`, `facility_name`, `facility_slug`, and `address_label`. Creates the facility and its manager atomically. |
+| `POST /api/v1/auth/login` | Public | Send `email` and `password` for a session. |
+| `GET /api/v1/auth/me` | Bearer token | Returns the current principal with facility information. |
+| `GET /api/v1/facility` | Bearer token | Returns the caller's facility. |
+| `POST /api/v1/facility/zones` | Manager | Send `building_code`, `floor_code`, `zone_code`, and `label`. Optionally provide `svg_element_id`. |
+| `GET /api/v1/facility/technicians` | Manager | Lists the facility's roster. |
+| `POST /api/v1/facility/technicians` | Manager | Send `name`, `email`, `trade`, and an initial `password` of at least 12 characters. The technician can sign in and open My Assigned Jobs. |
+
+## Email notifications
+
+Set `RESEND_API_KEY`, `RESEND_FROM_EMAIL` from a verified sending domain, and `APP_BASE_URL` to the web workspace URL. Without an API key, the worker captures up to 100 recent messages in memory for dry runs. Assignment emails go to the assigned technician, and P1 SLA escalation emails go to managers of the affected facility. Legacy roster entries can have no email address.
+
+MCP queues each notification with its assignment or escalation. The API worker processes the queue separately with the configured polling interval. The `notification.email` trace records counts for `accepted`, `failed`, `dry_run`, or `no_recipient`. Resend acceptance indicates that the provider received the send request. A failed send is recorded as a completed attempt, and order and escalation state remain durable. [Resend send endpoint](https://resend.com/docs/api-reference/emails/send-email)
+
 ## Endpoints
 
 | Method and path | Authentication | Behavior |

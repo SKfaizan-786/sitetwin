@@ -1,18 +1,24 @@
-import { currentRole, sameOrigin, tokenFor } from "@/lib/session";
+import { accountToken, backendUrl, currentRole, sameOrigin, tokenFor } from "@/lib/session";
 import { allowed } from "@/lib/proxy-policy";
+import { roles } from "@/lib/contracts";
 import { forwardedAddress } from "@/lib/client-address.mjs";
 
 export const runtime = "nodejs";
 
 async function proxy(request: Request, context: {params: Promise<{path: string[]}>}) {
-  const role = await currentRole();
-  if (!role) return Response.json({detail: "Choose a demo role first"}, {status: 401});
+  const token = await accountToken();
+  const role = token ? null : await currentRole();
+  const bearer = token ?? (role ? tokenFor(role) : undefined);
+  if (!bearer) return Response.json({detail: "Sign in to continue"}, {status: 401});
   const path = (await context.params).path.join("/");
-  if (!allowed(role, request.method, path) || (request.method === "POST" && !sameOrigin(request))) {
+  // FastAPI validates the account token and enforces the account's role and tenant.
+  const allowedPath = role ? allowed(role, request.method, path)
+    : roles.some((candidate) => allowed(candidate, request.method, path));
+  if (!allowedPath || (request.method === "POST" && !sameOrigin(request))) {
     return Response.json({detail: "Action unavailable for this role"}, {status: 403});
   }
 
-  const url = new URL("/api/v1/" + path, process.env.SITETWIN_API_URL || "http://127.0.0.1:8000");
+  const url = backendUrl(path);
   if (path === "work-orders") {
     const query = new URL(request.url).searchParams;
     for (const key of ["limit", "offset"]) {
@@ -20,7 +26,7 @@ async function proxy(request: Request, context: {params: Promise<{path: string[]
       if (value !== null) url.searchParams.set(key, value);
     }
   }
-  const headers = new Headers({"Authorization": "Bearer " + tokenFor(role)});
+  const headers = new Headers({"Authorization": "Bearer " + bearer});
   const contentType = request.headers.get("content-type");
   if (contentType) headers.set("Content-Type", contentType);
   if (path === "reports" && process.env.SITETWIN_SANITIZED_INGRESS === "1") {
