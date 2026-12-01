@@ -143,6 +143,13 @@ function AcousticSignature({profile}: {profile: AcousticProfile | null | undefin
   </div>;
 }
 
+export function whatsAppLink(order: Pick<WorkOrder, "id"|"display_code"|"priority">, zone: ZoneTag, sopIds: string[], origin: string) {
+  const job = new URL("/jobs/"+encodeURIComponent(order.id), origin);
+  const lines = [order.display_code, "Zone: "+[zone.building_code,zone.floor_code,zone.zone_code].join(" / "),
+    "Priority: "+(order.priority ?? "Pending"), "SOP: "+(sopIds.join(", ") || "Awaiting grounding"), job.href];
+  return "https://wa.me/?text="+encodeURIComponent(lines.join("\n"));
+}
+
 export function OrderDetail({order, role, tag, offset, onChanged}: {
   order: WorkOrder; role: Role; tag?: ZoneTag; offset?: number; onChanged?: (order?: WorkOrder) => void;
 }) {
@@ -222,6 +229,8 @@ export function OrderDetail({order, role, tag, offset, onChanged}: {
             : !sops.some((sop) => sop.common_spares.length) && !live.parts.length && <p className="muted">No spares recommended.</p>}
         </div>
       </section>
+      {detail && tag && live.issued_at && <a className="share-action" target="_blank" rel="noopener noreferrer"
+        href={whatsAppLink(live, tag, sops.map(sop=>sop.citation_id), window.location.origin)}>Share via WhatsApp ↗</a>}
       <OrderActions order={live} tag={tag} role={role} simulationEnabled={detail?.can_simulate_sla_breach} onChanged={(next) => {
         setRefresh((n) => n + 1);
         onChanged?.(next);

@@ -4,7 +4,7 @@ import { Activity, ClipboardCheck, Layers3, Radio, ShieldAlert } from "lucide-re
 import { useEffect, useState } from "react";
 import { useTwin, streamTwin } from "@/lib/twin-store";
 import { floorLabels, statusLabels, zoneSeeds } from "@/lib/zones";
-import { FloorPlan } from "./floor-plan";
+import { CustomPlan, FloorPlan } from "./floor-plan";
 import { Sheet } from "./ui/sheet";
 import { OrderDetail, readable } from "./orders";
 
@@ -18,7 +18,7 @@ const floorFilters = [
   {label: "Terrace", codes: ["T"]},
 ];
 
-export function Twin({facilityName = "Demo Building", demo = true}: {facilityName?: string; demo?: boolean}) {
+export function Twin({facilityName = "Demo Building", demo = true, onSetup}: {facilityName?: string; demo?: boolean; onSetup?:()=>void}) {
   const {zones, orders, selectedZone, selectZone, clockOffset, connection} = useTwin();
   const [orderId, setOrderId] = useState<string | null>(null);
   const [floorFilter, setFloorFilter] = useState(0);
@@ -58,13 +58,9 @@ export function Twin({facilityName = "Demo Building", demo = true}: {facilityNam
             onClick={() => setFloorFilter(index)}>{label}</button>)}
         </div>
         <FloorPlan zones={zones} selected={selectedZone} floors={floorFilters[floorFilter].codes} offset={clockOffset} onSelect={visit}/>
-        </> : <div className="queue-list">
-          {zones.map((entry) => <button key={entry.id} className="queue-item" onClick={() => visit(entry.id)}>
-            <i className={"dot state-" + entry.view_state}/>
-            <span><strong>{entry.label}</strong><small>{entry.building_code} / {entry.floor_code} · {statusLabels[entry.view_state]}</small></span>
-          </button>)}
-          {live && zones.length === 0 && <p className="muted">No zones have been added.</p>}
-        </div>}
+        </> : zones.length ? <CustomPlan zones={zones} selected={selectedZone} offset={clockOffset} onSelect={visit}/> :
+          live && <div className="empty"><h3>Add your first zone</h3><p>Your floor plan takes shape as you add locations.</p>
+          <button className="button button-primary" onClick={onSetup}>Open Facility Setup</button></div>}
         <div className="legend">{(["clear","routine","urgent","critical","escalated"] as const).map((state) =>
           <span key={state}><i className={"dot state-" + state}/>{statusLabels[state]}</span>
         )}</div>

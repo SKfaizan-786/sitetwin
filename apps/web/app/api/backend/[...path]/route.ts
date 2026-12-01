@@ -14,7 +14,7 @@ async function proxy(request: Request, context: {params: Promise<{path: string[]
   // FastAPI validates the account token and enforces the account's role and tenant.
   const allowedPath = role ? allowed(role, request.method, path)
     : roles.some((candidate) => allowed(candidate, request.method, path));
-  if (!allowedPath || (request.method === "POST" && !sameOrigin(request))) {
+  if ((!token && path.startsWith("facility/")) || !allowedPath || (request.method === "POST" && !sameOrigin(request))) {
     return Response.json({detail: "Action unavailable for this role"}, {status: 403});
   }
 

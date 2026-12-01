@@ -2,7 +2,7 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from hashlib import scrypt
 from secrets import compare_digest, token_bytes
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 import jwt
@@ -63,6 +63,15 @@ class RegisterInput(AccountInput):
     facility_name: Label
     facility_slug: Slug
     address_label: Label
+
+
+class JoinInput(AccountInput):
+    name: Label
+    email: EmailStr
+    password: Password
+    facility_slug: Slug
+    role: Literal["resident", "guard", "technician"]
+    trade: Domain | None = None
 
 
 class TechnicianInput(AccountInput):
@@ -208,6 +217,46 @@ def account_routes(repo: Repository, settings: Settings) -> APIRouter:
             raise HTTPException(
                 409, "Email or facility slug is already in use"
             ) from None
+        return issue_session(key, user, facility, response)
+
+    @router.post("/auth/join", tags=["Auth"], status_code=201)
+    async def join(
+        body: JoinInput, request: Request, response: Response
+    ) -> SessionView:
+        limiter.check(request)
+        key = signing_key()
+        if (body.role == "technician") != (body.trade is not None):
+            raise HTTPException(422, "Select a trade only for a technician")
+        password_hash = await hash_password(body.password)
+        try:
+            async with repo.sessions.begin() as session:
+                facility = await session.scalar(
+                    select(Facility).where(Facility.slug == body.facility_slug)
+                )
+                if facility is None:
+                    raise HTTPException(404, "Unknown facility join code")
+                user = User(
+                    id=uuid4(),
+                    facility_id=facility.id,
+                    name=body.name,
+                    email=body.email.casefold(),
+                    role=body.role,
+                    password_hash=password_hash,
+                )
+                if body.trade is not None:
+                    tech = Technician(
+                        id=uuid4(),
+                        facility_id=facility.id,
+                        display_name=body.name,
+                        email=user.email,
+                        trade=body.trade,
+                    )
+                    session.add(tech)
+                    await session.flush()
+                    user.technician_id = tech.id
+                session.add(user)
+        except IntegrityError:
+            raise HTTPException(409, "Email is already in use") from None
         return issue_session(key, user, facility, response)
 
     @router.post("/auth/login", tags=["Auth"])
