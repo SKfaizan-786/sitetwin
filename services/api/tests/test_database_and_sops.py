@@ -63,17 +63,28 @@ def test_postgresql_model_constraints():
         "technicians",
         "work_orders",
         "agent_traces",
+        "facilities",
+        "users",
+        "email_notifications",
     }
     dialect = postgresql.dialect()
     sop_ddl = str(CreateTable(SopChunk.__table__).compile(dialect=dialect))
     assert "VECTOR(1536) NOT NULL" in sop_ddl
-    assert "UNIQUE (sop_key, version, section_anchor, chunk_index)" in sop_ddl
+    assert (
+        "UNIQUE (facility_id, sop_key, version, section_anchor, chunk_index)" in sop_ddl
+    )
     zone_ddl = str(CreateTable(Zone.__table__).compile(dialect=dialect))
-    assert "UNIQUE (building_code, floor_code, zone_code)" in zone_ddl
-    assert "UNIQUE (building_code, floor_code, svg_element_id)" in zone_ddl
+    assert "UNIQUE (facility_id, building_code, floor_code, zone_code)" in zone_ddl
+    assert "UNIQUE (facility_id, building_code, floor_code, svg_element_id)" in zone_ddl
     work_ddl = str(CreateTable(WorkOrder.__table__).compile(dialect=dialect))
-    assert "FOREIGN KEY(zone_id) REFERENCES zones (id)" in work_ddl
-    assert "FOREIGN KEY(technician_id) REFERENCES technicians (id)" in work_ddl
+    assert (
+        "FOREIGN KEY(facility_id, zone_id) REFERENCES zones (facility_id, id)"
+        in work_ddl
+    )
+    assert (
+        "FOREIGN KEY(facility_id, technician_id) REFERENCES technicians (facility_id, id)"
+        in work_ddl
+    )
     assert (
         "issued_at IS NULL OR (priority IS NOT NULL AND ack_due_at IS NOT NULL)"
         in work_ddl
@@ -93,7 +104,12 @@ def test_postgresql_model_constraints():
 def test_seed_replay_and_version_history(tmp_path):
     async def exercise():
         engine = create_async_engine("sqlite+aiosqlite://")
-        tables = [Zone.__table__, Technician.__table__, SopChunk.__table__]
+        tables = [
+            Base.metadata.tables["facilities"],
+            Zone.__table__,
+            Technician.__table__,
+            SopChunk.__table__,
+        ]
         local = Embedder("local", "token-hash-v1")
         try:
             async with engine.begin() as connection:

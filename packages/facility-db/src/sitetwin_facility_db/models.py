@@ -8,6 +8,7 @@ from sqlalchemy import (
     BigInteger,
     CheckConstraint,
     ForeignKey,
+    ForeignKeyConstraint,
     Identity,
     Index,
     Integer,
@@ -22,6 +23,8 @@ from sqlalchemy.types import DateTime, TypeEngine
 
 EMBEDDING_DIMENSIONS = 1536
 DOMAINS = ("electrical_motor", "plumbing", "hvac_ac", "civil_safety")
+DEMO_FACILITY_ID = UUID("c4a30003-a457-4fc2-9768-6779b0c7a3da")
+DEMO_FACILITY_DEFAULT = str(DEMO_FACILITY_ID.hex)
 JSON_VALUE = JSON().with_variant(JSONB(), "postgresql")
 NULLABLE_JSON_VALUE = JSON(none_as_null=True).with_variant(
     JSONB(none_as_null=True), "postgresql"
@@ -35,18 +38,44 @@ class Base(DeclarativeBase):
     }
 
 
+class Facility(Base):
+    __tablename__ = "facilities"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    name: Mapped[str]
+    slug: Mapped[str] = mapped_column(unique=True)
+    address_label: Mapped[str]
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
 class SopChunk(Base):
     __tablename__ = "sop_chunks"
     __table_args__ = (
         UniqueConstraint(
-            "sop_key", "version", "section_anchor", "chunk_index", name="uq_sop_chunk"
+            "facility_id",
+            "sop_key",
+            "version",
+            "section_anchor",
+            "chunk_index",
+            name="uq_sop_facility_chunk",
+        ),
+        Index(
+            "uq_sop_global_chunk",
+            "sop_key",
+            "version",
+            "section_anchor",
+            "chunk_index",
+            unique=True,
+            postgresql_where=text("facility_id IS NULL"),
+            sqlite_where=text("facility_id IS NULL"),
         ),
         CheckConstraint(f"domain IN {DOMAINS}", name="ck_sop_domain"),
         CheckConstraint("chunk_index >= 0", name="ck_sop_chunk_index"),
-        Index("ix_sop_domain_active", "domain", "active"),
+        Index("ix_sop_scope_domain_active", "facility_id", "domain", "active"),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True)
+    facility_id: Mapped[UUID | None] = mapped_column(ForeignKey("facilities.id"))
     sop_key: Mapped[str]
     version: Mapped[str]
     domain: Mapped[str]
@@ -64,11 +93,20 @@ class Zone(Base):
     __tablename__ = "zones"
     __table_args__ = (
         UniqueConstraint(
-            "building_code", "floor_code", "zone_code", name="uq_zone_location"
+            "facility_id",
+            "building_code",
+            "floor_code",
+            "zone_code",
+            name="uq_zone_location",
         ),
         UniqueConstraint(
-            "building_code", "floor_code", "svg_element_id", name="uq_zone_svg"
+            "facility_id",
+            "building_code",
+            "floor_code",
+            "svg_element_id",
+            name="uq_zone_svg",
         ),
+        UniqueConstraint("facility_id", "id", name="uq_zone_facility_id"),
         CheckConstraint(
             "view_state IN ('clear', 'routine', 'urgent', 'critical', 'escalated')",
             name="ck_zone_state",
@@ -78,6 +116,9 @@ class Zone(Base):
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True)
+    facility_id: Mapped[UUID] = mapped_column(
+        ForeignKey("facilities.id"), server_default=DEMO_FACILITY_DEFAULT
+    )
     building_code: Mapped[str]
     floor_code: Mapped[str]
     zone_code: Mapped[str]
@@ -96,14 +137,55 @@ class Technician(Base):
     __tablename__ = "technicians"
     __table_args__ = (
         CheckConstraint(f"trade IN {DOMAINS}", name="ck_technician_trade"),
-        Index("ix_technician_dispatch", "trade", "active", "on_duty", "id"),
+        UniqueConstraint("facility_id", "id", name="uq_technician_facility_id"),
+        Index(
+            "ix_technician_scope_dispatch",
+            "facility_id",
+            "trade",
+            "active",
+            "on_duty",
+            "id",
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True)
+    facility_id: Mapped[UUID] = mapped_column(
+        ForeignKey("facilities.id"), server_default=DEMO_FACILITY_DEFAULT
+    )
+    email: Mapped[str | None]
     display_name: Mapped[str]
     trade: Mapped[str]
     active: Mapped[bool] = mapped_column(server_default=text("true"))
     on_duty: Mapped[bool] = mapped_column(server_default=text("true"))
+
+
+class User(Base):
+    __tablename__ = "users"
+    __table_args__ = (
+        CheckConstraint(
+            "role IN ('manager', 'technician', 'resident', 'guard')",
+            name="ck_user_role",
+        ),
+        CheckConstraint(
+            "(role = 'technician') = (technician_id IS NOT NULL)",
+            name="ck_user_technician_role",
+        ),
+        ForeignKeyConstraint(
+            ["facility_id", "technician_id"],
+            ["technicians.facility_id", "technicians.id"],
+            name="fk_user_facility_technician",
+        ),
+        Index("ix_user_facility_role", "facility_id", "role"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    facility_id: Mapped[UUID] = mapped_column(ForeignKey("facilities.id"))
+    email: Mapped[str] = mapped_column(unique=True)
+    name: Mapped[str]
+    password_hash: Mapped[str]
+    role: Mapped[str]
+    technician_id: Mapped[UUID | None] = mapped_column(unique=True)
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 
 class WorkOrder(Base):
@@ -126,6 +208,17 @@ class WorkOrder(Base):
             name="ck_work_order_issued_fields",
         ),
         Index("ix_work_order_zone_status", "zone_id", "status"),
+        Index("ix_work_order_facility_reported", "facility_id", "reported_at", "id"),
+        ForeignKeyConstraint(
+            ["facility_id", "zone_id"],
+            ["zones.facility_id", "zones.id"],
+            name="fk_order_facility_zone",
+        ),
+        ForeignKeyConstraint(
+            ["facility_id", "technician_id"],
+            ["technicians.facility_id", "technicians.id"],
+            name="fk_order_facility_technician",
+        ),
         Index("ix_work_order_intake", "status", "run_lease_until"),
         Index(
             "ix_work_order_due_p1",
@@ -139,7 +232,10 @@ class WorkOrder(Base):
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True)
-    zone_id: Mapped[UUID] = mapped_column(ForeignKey("zones.id"))
+    facility_id: Mapped[UUID] = mapped_column(
+        ForeignKey("facilities.id"), server_default=DEMO_FACILITY_DEFAULT
+    )
+    zone_id: Mapped[UUID]
     reporter_ref: Mapped[str]
     evidence_revision: Mapped[int] = mapped_column(server_default="0")
     evidence: Mapped[dict] = mapped_column(JSON_VALUE)
@@ -151,7 +247,7 @@ class WorkOrder(Base):
     assessment: Mapped[dict | None] = mapped_column(NULLABLE_JSON_VALUE)
     parts: Mapped[list] = mapped_column(JSON_VALUE, server_default=text("'[]'"))
     dispatch_ready: Mapped[bool] = mapped_column(server_default=text("false"))
-    technician_id: Mapped[UUID | None] = mapped_column(ForeignKey("technicians.id"))
+    technician_id: Mapped[UUID | None]
     triaged_at: Mapped[datetime | None]
     issued_at: Mapped[datetime | None]
     ack_due_at: Mapped[datetime | None]
@@ -159,6 +255,29 @@ class WorkOrder(Base):
     escalated_at: Mapped[datetime | None]
     reported_at: Mapped[datetime] = mapped_column(server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class EmailNotification(Base):
+    __tablename__ = "email_notifications"
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('assignment', 'sla_escalation')", name="ck_email_kind"
+        ),
+        Index(
+            "ix_email_pending",
+            "created_at",
+            postgresql_where=text("completed_at IS NULL"),
+            sqlite_where=text("completed_at IS NULL"),
+        ),
+    )
+
+    incident_id: Mapped[UUID] = mapped_column(
+        ForeignKey("work_orders.id"), primary_key=True
+    )
+    kind: Mapped[str] = mapped_column(primary_key=True)
+    run_id: Mapped[UUID | None]
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    completed_at: Mapped[datetime | None]
 
 
 class AgentTrace(Base):

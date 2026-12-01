@@ -1,6 +1,9 @@
 import { Workspace } from "@/components/workspace";
-import { availableRoles, currentRole } from "@/lib/session";
+import { availableRoles, currentAccount, currentRole } from "@/lib/session";
 
 export default async function Page() {
-  return <Workspace initialRole={await currentRole()} available={availableRoles()}/>;
+  const account = await currentAccount();
+  return <Workspace initialRole={account?.role ?? await currentRole()}
+    available={account ? [] : availableRoles()} facilityName={account?.facility.name}
+    signedIn={Boolean(account)}/>;
 }

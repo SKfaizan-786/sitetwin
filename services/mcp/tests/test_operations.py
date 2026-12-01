@@ -8,7 +8,11 @@ from fastmcp import Client
 from sqlalchemy import func, select, text, update
 from test_protocol import call, command, error, search
 
-from sitetwin_contracts.decisions import SLA_ESCALATED_EVENT, ApprovedPart
+from sitetwin_contracts.decisions import (
+    RETRIEVAL_EVENT,
+    SLA_ESCALATED_EVENT,
+    ApprovedPart,
+)
 from sitetwin_contracts.mcp import (
     AssignTechnicianIn,
     EscalateSlaIn,
@@ -16,6 +20,7 @@ from sitetwin_contracts.mcp import (
 )
 from sitetwin_facility_db.models import (
     AgentTrace,
+    Facility,
     SopChunk,
     Technician,
     WorkOrder,
@@ -43,6 +48,72 @@ async def test_rejects_invalid_approved_decision(facility, approved, overrides):
     async with Client(facility.server) as client:
         request = command(facility.order_id, run_id=str(facility.run_id))
         await error(client, "create_work_order", {"request": request}, "FORBIDDEN")
+
+
+async def test_sop_search_and_grounding_enforce_facility_scope(facility, approved):
+    tenant_id, zone_id, chunk_id = uuid4(), uuid4(), uuid4()
+    async with facility.transactions.sessions.begin() as session:
+        global_chunk = await session.get(SopChunk, facility.chunk_id)
+        session.add_all(
+            [
+                Facility(
+                    id=tenant_id,
+                    name="Synthetic Society",
+                    slug="synthetic",
+                    address_label="Fixture",
+                ),
+                Zone(
+                    id=zone_id,
+                    facility_id=tenant_id,
+                    building_code="tower-a",
+                    floor_code="G",
+                    zone_code="pump",
+                    label="Synthetic pump room",
+                    svg_element_id="zone-pump",
+                ),
+                SopChunk(
+                    id=chunk_id,
+                    facility_id=tenant_id,
+                    sop_key=global_chunk.sop_key,
+                    version=global_chunk.version,
+                    domain=global_chunk.domain,
+                    source_path="synthetic/tenant.md",
+                    section_anchor=global_chunk.section_anchor,
+                    chunk_index=0,
+                    body=global_chunk.body,
+                    embedding=global_chunk.embedding,
+                    embedding_model=global_chunk.embedding_model,
+                ),
+            ]
+        )
+    tenant_order = await facility.draft(facility_id=tenant_id, zone_id=zone_id)
+    async with Client(facility.server) as client:
+        request = search(facility, limit=8)
+        demo = await call(client, "search_facility_sops", request)
+        tenant = await call(
+            client, "search_facility_sops", request | {"incident_id": str(tenant_order)}
+        )
+        assert chunk_id not in {hit.chunk_id for hit in demo.hits}
+        assert {chunk_id, facility.chunk_id} <= {hit.chunk_id for hit in tenant.hits}
+
+        # Even a mismatched historic receipt cannot approve a foreign SOP.
+        async with facility.transactions.sessions.begin() as session:
+            session.add(
+                AgentTrace(
+                    incident_id=facility.order_id,
+                    run_id=facility.run_id,
+                    event=RETRIEVAL_EVENT,
+                    details={"evidence_revision": 1, "chunk_ids": [str(chunk_id)]},
+                )
+            )
+        await facility.trace(
+            approved,
+            domain="electrical_motor",
+            dispatch_ready=True,
+            sop_chunk_ids=[str(chunk_id)],
+        )
+        issue = command(facility.order_id, run_id=str(facility.run_id))
+        await error(client, "create_work_order", {"request": issue}, "FORBIDDEN")
 
 
 @pytest.mark.parametrize(

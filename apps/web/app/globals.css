@@ -124,6 +124,8 @@ select { color: inherit; background-color: #fff; border: 1px solid #cbd9cf; bord
 progress { width: 100%; accent-color: #466b32; }
 .sensor-result { padding: .5rem .6rem; background: #f0f4ed; border-radius: .4rem; font-size: .86rem; }
 .role-picker { display: grid; gap: .65rem; }
+.account-login { max-width: 28rem; margin-bottom: 1rem; }
+.account-login input { width: 100%; padding: .6rem; border: 1px solid currentColor; border-radius: .4rem; }
 .tech-orders { display: grid; grid-template-columns: minmax(0, .7fr) minmax(0, 1.3fr); align-items: start; gap: 1rem; }
 .job-list { display: grid; gap: .5rem; }
 .job-list button[aria-pressed=true] { border-color: #79a780; background: #eef6eb; }

@@ -1,16 +1,27 @@
 import type { IncomingMessage } from "node:http";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { POST } from "@/app/api/backend/[...path]/route";
+import { GET, POST } from "@/app/api/backend/[...path]/route";
+import { POST as signIn } from "@/app/api/session/route";
 import { sanitizeClientAddress } from "@/lib/client-address.mjs";
 
+const {accountToken, setAccountSession} = vi.hoisted(() => ({
+  accountToken: vi.fn<() => Promise<string | undefined>>(),
+  setAccountSession: vi.fn(),
+}));
+
 vi.mock("@/lib/session", () => ({
+  accountToken,
+  backendUrl: (path: string) => new URL("/api/v1/" + path, "http://api.test"),
   currentRole: async () => "resident",
   sameOrigin: () => true,
   tokenFor: () => "synthetic-token",
+  setAccountSession,
 }));
 
 const upstream = vi.fn<typeof fetch>();
 beforeEach(() => {
+  accountToken.mockReset().mockResolvedValue(undefined);
+  setAccountSession.mockReset();
   upstream.mockReset().mockResolvedValue(new Response("{}"));
   vi.stubGlobal("fetch", upstream);
   vi.stubEnv("SITETWIN_SANITIZED_INGRESS", "1");
@@ -39,6 +50,27 @@ it("omits forwarding outside the sanitized server", async () => {
   vi.stubEnv("SITETWIN_SANITIZED_INGRESS", "");
   await submit({"x-forwarded-for": "198.51.100.8"});
   expect(new Headers(upstream.mock.calls[0][1]?.headers).has("x-forwarded-for")).toBe(false);
+});
+
+it("stores the account bearer through the server session helper and returns only the role", async () => {
+  upstream.mockResolvedValueOnce(Response.json({
+    access_token: "synthetic-session", expires_in: 3600, user: {role: "technician"},
+  }));
+  const request = new Request("http://web.test/api/session", {
+    method: "POST", body: JSON.stringify({email: "tech@example.com", password: "synthetic password"}),
+  });
+  const reply = await signIn(request);
+  expect(upstream.mock.calls[0][0]).toEqual(new URL("http://api.test/api/v1/auth/login"));
+  expect(setAccountSession).toHaveBeenCalledWith("synthetic-session", 3600, request);
+  expect(await reply.json()).toEqual({role: "technician"});
+});
+
+it("uses the account bearer for My Assigned Jobs", async () => {
+  accountToken.mockResolvedValue("synthetic-session");
+  const request = new Request("http://web.test/api/backend/work-orders");
+  const reply = await GET(request, {params: Promise.resolve({path: ["work-orders"]})});
+  expect(reply.ok).toBe(true);
+  expect(new Headers(upstream.mock.calls[0][1]?.headers).get("authorization")).toBe("Bearer synthetic-session");
 });
 
 it("replaces spoofed headers from an untrusted socket peer", () => {

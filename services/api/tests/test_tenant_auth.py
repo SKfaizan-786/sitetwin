@@ -1,0 +1,481 @@
+import asyncio
+import json
+from datetime import UTC, datetime, timedelta
+from uuid import UUID, uuid4
+
+import httpx
+import jwt
+import pytest
+from pydantic_ai.models.function import FunctionModel
+from sqlalchemy import func, select, update
+from test_report_pipeline import (
+    ORDERS,
+    REPORTS,
+    STREAM,
+    SWEEP,
+    ZONES,
+    auth,
+    fields,
+    json_report,
+    next_event,
+    serve,
+)
+from test_report_pipeline import db as db  # noqa: PLC0414 - pytest fixture re-export
+from test_report_pipeline import live as live  # noqa: PLC0414 - pytest fixture re-export
+from test_report_pipeline import photo as photo  # noqa: PLC0414 - pytest fixture re-export
+
+from sitetwin_api.auth import SESSION_AUDIENCE, SESSION_ISSUER
+from sitetwin_api.intake import PhotoStore
+from sitetwin_api.main import build_pipeline, create_app
+from sitetwin_api.mcp_client import FacilityClient
+from sitetwin_api.notifications import EmailNotifier
+from sitetwin_api.repository import Repository
+from sitetwin_api.worker import recover
+from sitetwin_facility_db.models import (
+    AgentTrace,
+    EmailNotification,
+    Facility,
+    Technician,
+    User,
+    WorkOrder,
+)
+
+AUTH = "/api/v1/auth"
+FACILITY = "/api/v1/facility"
+PASSWORD = "synthetic test passphrase"
+ZONE = {"building_code": "tower-a", "floor_code": "G", "zone_code": "pump-room"}
+
+
+def account(slug):
+    return {
+        "name": "Synthetic Manager",
+        "email": f"manager-{slug}@example.com",
+        "password": PASSWORD,
+        "facility_name": f"Synthetic Society {slug}",
+        "facility_slug": slug,
+        "address_label": "Synthetic site",
+    }
+
+
+def bearer(token):
+    return {"Authorization": f"Bearer {token}"}
+
+
+async def signup(client, slug):
+    reply = await client.post(f"{AUTH}/register", json=account(slug))
+    assert reply.status_code == 201, reply.text
+    data = reply.json()
+    return bearer(data["access_token"]), data["user"]["facility"]
+
+
+async def login(client, email):
+    reply = await client.post(
+        f"{AUTH}/login", json={"email": email, "password": PASSWORD}
+    )
+    assert reply.status_code == 200, reply.text
+    return bearer(reply.json()["access_token"]), reply.json()["user"]
+
+
+async def add_zone(client, manager, label, tag=ZONE):
+    reply = await client.post(
+        f"{FACILITY}/zones", headers=manager, json=tag | {"label": label}
+    )
+    assert reply.status_code == 201, reply.text
+    return reply.json()
+
+
+async def add_tech(client, manager, slug):
+    email = f"tech-{slug}@example.com"
+    reply = await client.post(
+        f"{FACILITY}/technicians",
+        headers=manager,
+        json={
+            "name": "Synthetic Technician",
+            "email": email,
+            "trade": "electrical_motor",
+            "password": PASSWORD,
+        },
+    )
+    assert reply.status_code == 201, reply.text
+    tech = reply.json()
+    headers, profile = await login(client, email.upper())
+    assert profile["role"] == "technician"
+    assert profile["technician_id"] == tech["id"]
+    return headers, tech
+
+
+async def test_auth_sessions_and_atomic_registration(live):
+    client, _, sessions, _, settings = live
+    headers, facility = await signup(client, "east")
+    profile_reply = await client.get(f"{AUTH}/me", headers=headers)
+    profile = profile_reply.json()
+    assert profile["facility"] == facility
+    assert profile["role"] == "manager"
+    assert profile_reply.headers["cache-control"] == "no-store"
+    assert (await client.get(FACILITY, headers=headers)).json() == facility
+    assert (await client.get(f"{AUTH}/me", headers=auth("manager"))).json()["facility"][
+        "slug"
+    ] == "demo-building"
+    _, signed_in = await login(client, "MANAGER-EAST@EXAMPLE.COM")
+    assert signed_in == profile
+
+    duplicate_email = account("west") | {"email": "MANAGER-EAST@EXAMPLE.COM"}
+    duplicate_slug = account("east") | {"email": "different-manager@example.com"}
+    for body in (duplicate_email, duplicate_slug):
+        assert (await client.post(f"{AUTH}/register", json=body)).status_code == 409
+
+    response = await client.post(
+        f"{AUTH}/register", json=account("north") | {"password": "short-pass"}
+    )
+    assert response.status_code == 422 and "short-pass" not in response.text
+    for email in ("manager-east@example.com", "unknown@example.com"):
+        response = await client.post(
+            f"{AUTH}/login", json={"email": email, "password": "incorrect"}
+        )
+        assert response.status_code == 401
+        assert response.json()["detail"] == "Invalid email or password"
+
+    async with sessions() as session:
+        user = await session.get(User, UUID(profile["id"]))
+        assert (
+            user.password_hash.startswith("scrypt-v1:")
+            and PASSWORD not in user.password_hash
+        )
+        assert await session.scalar(select(func.count()).select_from(Facility)) == 2
+
+    now = datetime.now(UTC)
+    claims = {
+        "sub": profile["id"],
+        "iat": now - timedelta(hours=2),
+        "exp": now + timedelta(hours=1),
+        "iss": SESSION_ISSUER,
+        "aud": SESSION_AUDIENCE,
+    }
+    secret = settings.session_secret.get_secret_value()
+    for token in (
+        jwt.encode(claims, "synthetic-incorrect-session-secret", algorithm="HS256"),
+        jwt.encode(
+            claims | {"exp": now - timedelta(hours=1)}, secret, algorithm="HS256"
+        ),
+        jwt.encode(claims, "", algorithm="none"),
+    ):
+        assert (
+            await client.get(f"{AUTH}/me", headers=bearer(token))
+        ).status_code == 401
+    assert (await client.get(f"{AUTH}/me")).status_code == 401
+    assert (await client.post(SWEEP, headers=headers)).status_code == 403
+
+
+async def test_custom_zones_and_technician_onboarding(live):
+    client, _, sessions, _, _ = live
+    east, _ = await signup(client, "east")
+    west, _ = await signup(client, "west")
+    ground = await add_zone(client, east, "East pump room")
+    second_tower = await add_zone(
+        client, east, "East tower B", ZONE | {"building_code": "tower-b"}
+    )
+    west_ground = await add_zone(client, west, "West pump room")
+    assert {
+        z["id"] for z in (await client.get(ZONES, headers=east)).json()["zones"]
+    } == {ground["id"], second_tower["id"]}
+    assert (await client.get(ZONES, headers=west)).json()["zones"] == [west_ground]
+    assert (
+        await client.post(
+            f"{FACILITY}/zones", headers=east, json=ZONE | {"label": "Duplicate"}
+        )
+    ).status_code == 409
+    assert (
+        await client.post(
+            f"{FACILITY}/zones",
+            headers=east,
+            json=ZONE | {"label": " ", "floor_code": "../"},
+        )
+    ).status_code == 422
+
+    tech_headers, tech = await add_tech(client, east, "east")
+    assert (await client.get(f"{FACILITY}/technicians", headers=east)).json() == [tech]
+    assert (await client.get(f"{FACILITY}/technicians", headers=west)).json() == []
+    assert (
+        await client.get(f"{FACILITY}/technicians", headers=tech_headers)
+    ).status_code == 403
+    assert (
+        await client.post(
+            f"{FACILITY}/zones", headers=tech_headers, json=ZONE | {"label": "Room"}
+        )
+    ).status_code == 403
+    update_roster = {
+        "name": "Synthetic Duplicate",
+        "email": tech["email"].upper(),
+        "trade": tech["trade"],
+        "password": PASSWORD,
+    }
+    assert (
+        await client.post(
+            f"{FACILITY}/technicians", headers=tech_headers, json=update_roster
+        )
+    ).status_code == 403
+    assert (
+        await client.post(f"{FACILITY}/technicians", headers=west, json=update_roster)
+    ).status_code == 409
+    async with sessions() as session:
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(Technician)
+                .where(Technician.email == tech["email"])
+            )
+            == 1
+        )
+
+
+async def test_orders_and_sse_stay_in_the_authenticated_facility(live, photo):
+    client, _, _, _, _ = live
+    east, _ = await signup(client, "east")
+    west, _ = await signup(client, "west")
+    east_zone = await add_zone(client, east, "East pump motor")
+    west_zone = await add_zone(client, west, "West pump motor")
+    await add_zone(client, west, "West only", ZONE | {"building_code": "tower-west"})
+    tech_east, east_roster = await add_tech(client, east, "east")
+    tech_west, west_roster = await add_tech(client, west, "west")
+    foreign_zone = await client.post(
+        REPORTS, headers=east, json=fields() | ZONE | {"building_code": "tower-west"}
+    )
+    assert foreign_zone.status_code == 404
+
+    a, b = fields() | ZONE, fields() | ZONE
+    assert (
+        await client.post(REPORTS, headers=west, json=json_report(b, photo))
+    ).json()["status"] == "assigned"
+    async with client.stream("GET", STREAM, headers=east) as stream:
+        assert stream.status_code == 200
+        lines = stream.aiter_lines()
+        snapshot = await next_event(lines, "snapshot")
+        assert [z["id"] for z in snapshot["zones"]] == [east_zone["id"]]
+        assert snapshot["work_orders"] == []
+        result = await client.post(REPORTS, headers=east, json=json_report(a, photo))
+        assert result.json()["status"] == "assigned", result.text
+        assert (await next_event(lines, "work_order"))["id"] == a["incident_id"]
+        assert (await next_event(lines, "zone"))["id"] == east_zone["id"]
+
+    for headers, own, roster in [
+        (east, a, east_roster),
+        (west, b, west_roster),
+        (tech_east, a, east_roster),
+        (tech_west, b, west_roster),
+    ]:
+        orders = (await client.get(ORDERS, headers=headers)).json()
+        assert [(x["id"], x["technician_id"]) for x in orders] == [
+            (own["incident_id"], roster["id"])
+        ]
+    incident_id = b["incident_id"]
+    for headers in (east, tech_east, auth("manager")):
+        for action in ("detail", "thumbnail"):
+            assert (
+                await client.get(f"{ORDERS}/{incident_id}/{action}", headers=headers)
+            ).status_code == 404
+        assert (
+            await client.post(f"{ORDERS}/{incident_id}/acknowledge", headers=headers)
+        ).status_code == 404
+    incident = f"/api/v1/incidents/{incident_id}"
+    for action in ("progress", "traces"):
+        assert (
+            await client.get(f"{incident}/{action}", headers=east)
+        ).status_code == 404
+    assert (
+        await client.post(f"{incident}/confirm-zone", headers=east, json=ZONE)
+    ).status_code == 404
+    assert (
+        await client.post(
+            f"{incident}/review",
+            headers=east,
+            json={"request_id": str(uuid4()), "action": "resolve"},
+        )
+    ).status_code == 404
+    assert (
+        await client.post(f"{ORDERS}/{incident_id}/simulate-sla-breach", headers=east)
+    ).status_code == 404
+    assert (await client.post(REPORTS, headers=east, json=b)).status_code == 404
+    assert (
+        await client.post(
+            REPORTS, headers=east, json=b | {"submission_id": str(uuid4())}
+        )
+    ).status_code == 404
+    assert (
+        await client.get(f"{ORDERS}/{incident_id}/thumbnail", headers=tech_west)
+    ).headers["content-type"] == "image/jpeg"
+    assert (
+        await client.post(f"{ORDERS}/{incident_id}/acknowledge", headers=tech_west)
+    ).json()["zone_id"] == west_zone["id"]
+
+
+@pytest.mark.parametrize("acknowledged", [False, True])
+async def test_onboarding_recovers_prior_roster_miss(live, db, photo, acknowledged):
+    client, model, sessions, _, settings = live
+    manager, _ = await signup(client, "east")
+    await add_zone(client, manager, "East pump motor")
+    data = fields() | ZONE
+    incident = UUID(data["incident_id"])
+    reply = await client.post(REPORTS, headers=manager, json=json_report(data, photo))
+    assert reply.json()["status"] == "open", reply.text
+    if acknowledged:
+        reply = await client.post(f"{ORDERS}/{incident}/acknowledge", headers=manager)
+        assert reply.json()["status"] == "acknowledged"
+
+    pipeline = build_pipeline(settings, db, FacilityClient(settings))
+    receipts = (
+        select(AgentTrace)
+        .where(
+            AgentTrace.incident_id == incident,
+            AgentTrace.event == "tool.assign_technician",
+        )
+        .order_by(AgentTrace.id)
+    )
+    async with sessions() as session:
+        miss = (await session.scalars(receipts)).one()
+        assert miss.details["outcome"] == "no_eligible_technician"
+    # Demo Building already has an eligible technician in the same trade.
+    assert await pipeline.repo.pending_assignments() == []
+
+    worker_settings = settings.model_copy(update={"sla_poll_seconds": 0.05})
+    notifier = EmailNotifier(worker_settings)
+    app = create_app(
+        worker_settings,
+        engine=db,
+        model=FunctionModel(model.respond),
+        notifier=notifier,
+    )
+    async with serve(app), client.stream("GET", STREAM, headers=manager) as stream:
+        lines = stream.aiter_lines()
+        snapshot = await next_event(lines, "snapshot")
+        assert snapshot["work_orders"][0]["technician_id"] is None
+        _, tech = await add_tech(client, manager, "east")
+        changed = await next_event(
+            lines,
+            "work_order",
+            matches=lambda row: (
+                row["id"] == str(incident) and row["technician_id"] == tech["id"]
+            ),
+        )
+        assert changed["status"] == ("acknowledged" if acknowledged else "assigned")
+        async with asyncio.timeout(5):
+            while not notifier.dry_run:
+                await asyncio.sleep(0.05)
+
+    for _ in range(2):
+        await pipeline.assign(incident, miss.run_id, roster_miss_receipt=miss.id)
+        await recover(pipeline)
+        await notifier.drain(pipeline.repo)
+    async with sessions() as session:
+        attempts = (await session.scalars(receipts)).all()
+        assert [row.details["outcome"] for row in attempts] == [
+            "no_eligible_technician",
+            "assigned",
+        ]
+        assert attempts[0].idempotency_key != attempts[1].idempotency_key
+        email = (
+            await session.scalars(
+                select(EmailNotification).where(
+                    EmailNotification.incident_id == incident
+                )
+            )
+        ).one()
+        assert email.kind == "assignment" and email.completed_at
+    assert [message["to"] for message in notifier.dry_run] == [[tech["email"]]]
+
+
+@pytest.mark.parametrize("mode", ["accepted", "dry_run", "failed"])
+async def test_resend_notifications_follow_committed_assignment_and_escalation(
+    live, db, photo, mode
+):
+    client, _, sessions, _, settings = live
+    east, facility = await signup(client, "east")
+    await signup(client, "west")
+    await add_zone(client, east, "East pump motor")
+    _, tech = await add_tech(client, east, "east")
+    data = fields() | ZONE
+    incident = UUID(data["incident_id"])
+    reply = await client.post(REPORTS, headers=east, json=json_report(data, photo))
+    assert reply.json()["status"] == "assigned", reply.text
+
+    async with sessions.begin() as session:
+        first_manager = await session.scalar(
+            select(User).where(User.email == "manager-east@example.com")
+        )
+        session.add(
+            User(
+                id=uuid4(),
+                facility_id=UUID(facility["id"]),
+                name="Second Synthetic Manager",
+                email="second-manager@example.com",
+                role="manager",
+                password_hash=first_manager.password_hash,
+            )
+        )
+        await session.execute(
+            update(WorkOrder)
+            .where(WorkOrder.id == incident)
+            .values(ack_due_at=datetime.now(UTC) - timedelta(seconds=30))
+        )
+    assert (await client.post(SWEEP, headers=auth("internal"))).json()["escalated"] == 1
+    assert (await client.post(SWEEP, headers=auth("internal"))).json()["escalated"] == 0
+
+    payloads = []
+    keys = set()
+
+    def resend(request):
+        assert mode != "dry_run"
+        assert str(request.url) == "https://api.resend.com/emails"
+        assert request.headers["authorization"] == "Bearer synthetic-resend-key"
+        keys.add(request.headers["idempotency-key"])
+        payloads.append(json.loads(request.content))
+        return httpx.Response(
+            503 if mode == "failed" else 200,
+            json={"message": "private provider response"},
+        )
+
+    notifier = EmailNotifier(
+        type(settings).model_validate(
+            settings.model_dump()
+            | {
+                "resend_api_key": None if mode == "dry_run" else "synthetic-resend-key",
+                "resend_from_email": "notify@example.com",
+                "app_base_url": "https://app.example.com",
+            }
+        ),
+        transport=httpx.MockTransport(resend),
+    )
+    repo = Repository(
+        db, PhotoStore(settings.upload_dir, settings.photo_retention_seconds)
+    )
+    await notifier.drain(repo)
+    await notifier.drain(repo)
+    messages = list(notifier.dry_run) if mode == "dry_run" else payloads
+    assert len(messages) == 3
+    assignment = next(email for email in messages if email["to"] == [tech["email"]])
+    assert f"WO-{incident.hex[:8].upper()}" in assignment["subject"]
+    assert "East pump motor" in assignment["text"]
+    assert "Severity: P1" in assignment["text"]
+    assert "SOP: SOP-ELEC-01" in assignment["text"]
+    assert (
+        "My Assigned Jobs" in assignment["text"]
+        and "https://app.example.com/" in assignment["text"]
+    )
+    managers = [
+        email["to"][0]
+        for email in messages
+        if email["subject"].startswith("P1 SLA escalation:")
+    ]
+    assert set(managers) == {"manager-east@example.com", "second-manager@example.com"}
+    assert len(keys) == (0 if mode == "dry_run" else 3)
+
+    events = (
+        await client.get(f"/api/v1/incidents/{incident}/traces", headers=east)
+    ).json()
+    outcomes = {
+        row["details"]["kind"]: row["details"]["outcomes"]
+        for row in events
+        if row["event"] == "notification.email"
+    }
+    assert outcomes == {"assignment": {mode: 1}, "sla_escalation": {mode: 2}}
+    assert "@example.com" not in json.dumps(events)
+    assert "private provider response" not in json.dumps(events)

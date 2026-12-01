@@ -6,10 +6,11 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 from uuid import UUID, uuid4
 
-from sqlalchemy import DateTime, func, or_, select, text
+from sqlalchemy import DateTime, and_, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+from sqlalchemy.orm import aliased
 
 from sitetwin_api.assessment import DecisionSummary
 from sitetwin_api.intake import Evidence, PhotoStore, PreparedReport, ZoneTag
@@ -18,7 +19,13 @@ from sitetwin_contracts.decisions import (
     APPROVED_DECISION_EVENT,
     ApprovedWorkOrderDecision,
 )
-from sitetwin_facility_db.models import AgentTrace, WorkOrder, Zone
+from sitetwin_facility_db.models import (
+    DEMO_FACILITY_ID,
+    AgentTrace,
+    Technician,
+    WorkOrder,
+    Zone,
+)
 
 INTAKE_EVENT = "intake.received"
 REVIEW_EVENT = "manager.review"
@@ -113,22 +120,28 @@ class Repository:
             await session.execute(select(1))
 
     async def lock_order(
-        self, session: AsyncSession, incident_id: UUID
+        self, session: AsyncSession, incident_id: UUID, facility_id: UUID | None = None
     ) -> tuple[Zone, WorkOrder]:
-        zone_id = await session.scalar(
-            select(WorkOrder.zone_id).where(WorkOrder.id == incident_id)
-        )
+        query = select(WorkOrder.zone_id).where(WorkOrder.id == incident_id)
+        if facility_id is not None:
+            query = query.where(WorkOrder.facility_id == facility_id)
+        zone_id = await session.scalar(query)
         if zone_id is None:
             raise MissingRecord
         zone = await session.get(Zone, zone_id, with_for_update=True)
         order = await session.get(WorkOrder, incident_id, with_for_update=True)
         if order is None or zone is None:
             raise MissingRecord
-        if order.zone_id != zone.id:
+        if order.zone_id != zone.id or order.facility_id != zone.facility_id:
             raise StateConflict
         return zone, order
 
-    async def register(self, prepared: PreparedReport, reporter: str) -> Run | None:
+    async def register(
+        self,
+        prepared: PreparedReport,
+        reporter: str,
+        facility_id: UUID = DEMO_FACILITY_ID,
+    ) -> Run | None:
         fields = prepared.fields
         incident_id = fields.incident_id
         submission_id = fields.submission_id or incident_id
@@ -136,6 +149,7 @@ class Repository:
             zone = await session.scalar(
                 select(Zone)
                 .where(
+                    Zone.facility_id == facility_id,
                     Zone.building_code == fields.building_code,
                     Zone.floor_code == fields.floor_code,
                     Zone.zone_code == fields.zone_code,
@@ -151,6 +165,7 @@ class Repository:
                     insert(WorkOrder)
                     .values(
                         id=incident_id,
+                        facility_id=facility_id,
                         zone_id=zone.id,
                         reporter_ref=reporter,
                         evidence={},
@@ -161,7 +176,11 @@ class Repository:
                     .on_conflict_do_nothing(index_elements=[WorkOrder.id])
                 )
             order = await session.get(WorkOrder, incident_id, with_for_update=True)
-            if order is None or order.reporter_ref != reporter:
+            if (
+                order is None
+                or order.facility_id != facility_id
+                or order.reporter_ref != reporter
+            ):
                 raise MissingRecord
             if order.zone_id != zone.id:
                 raise StateConflict
@@ -214,7 +233,9 @@ class Repository:
         self, incident_id: UUID, tag: ZoneTag, principal: Principal
     ) -> Run | ReleasedDispatch | None:
         async with self.write() as session:
-            zone, order = await self.lock_order(session, incident_id)
+            zone, order = await self.lock_order(
+                session, incident_id, principal.facility_id
+            )
             if principal.role != "manager" and order.reporter_ref != principal.subject:
                 raise MissingRecord
             if tag != ZoneTag.model_validate(zone, from_attributes=True):
@@ -277,10 +298,14 @@ class Repository:
             return action
 
     async def review(
-        self, incident_id: UUID, request_id: UUID, action: ReviewAction
+        self,
+        incident_id: UUID,
+        request_id: UUID,
+        action: ReviewAction,
+        facility_id: UUID,
     ) -> tuple[Run | None, bool]:
         async with self.write() as session:
-            zone, order = await self.lock_order(session, incident_id)
+            zone, order = await self.lock_order(session, incident_id, facility_id)
             receipt = await session.scalar(
                 select(AgentTrace).where(
                     AgentTrace.incident_id == incident_id,
@@ -466,7 +491,9 @@ class Repository:
 
     async def acknowledge(self, incident_id: UUID, principal: Principal) -> WorkOrder:
         async with self.write() as session:
-            zone, order = await self.lock_order(session, incident_id)
+            zone, order = await self.lock_order(
+                session, incident_id, principal.facility_id
+            )
             if principal.role == "technician" and order.technician_id != UUID(
                 principal.subject
             ):
@@ -491,9 +518,9 @@ class Repository:
                 )
             return order
 
-    async def backdate_demo_sla(self, incident_id: UUID) -> None:
+    async def backdate_demo_sla(self, incident_id: UUID, facility_id: UUID) -> None:
         async with self.write() as session:
-            _, order = await self.lock_order(session, incident_id)
+            _, order = await self.lock_order(session, incident_id, facility_id)
             if not can_simulate_sla_breach(order):
                 raise StateConflict
             now = await self.now(session)
@@ -589,12 +616,32 @@ class Repository:
                 )
             )
 
-    async def pending_assignments(self) -> list[tuple[UUID, UUID | None, bool]]:
-        attempts = select(AgentTrace.id).where(
-            AgentTrace.incident_id == WorkOrder.id,
-            AgentTrace.event == "tool.assign_technician",
+    async def pending_assignments(
+        self,
+    ) -> list[tuple[UUID, UUID | None, int | None, str | None]]:
+        latest_attempt = (
+            select(AgentTrace.id)
+            .where(
+                AgentTrace.incident_id == WorkOrder.id,
+                AgentTrace.event == "tool.assign_technician",
+            )
+            .order_by(AgentTrace.id.desc())
+            .limit(1)
+            .correlate(WorkOrder)
+            .scalar_subquery()
         )
-        held = AgentTrace.details["outcome"].as_string() == "dispatch_held"
+        eligible_roster = (
+            select(Technician.id)
+            .where(
+                Technician.facility_id == WorkOrder.facility_id,
+                Technician.trade == WorkOrder.domain,
+                Technician.active.is_(True),
+                Technician.on_duty.is_(True),
+            )
+            .exists()
+        )
+        receipt = aliased(AgentTrace)
+        outcome = receipt.details["outcome"].as_string()
         async with self.sessions() as session:
             return (
                 (
@@ -602,14 +649,22 @@ class Repository:
                         select(
                             WorkOrder.id,
                             WorkOrder.run_id,
-                            attempts.where(held).exists(),
+                            receipt.id,
+                            outcome,
                         )
+                        .outerjoin(receipt, receipt.id == latest_attempt)
                         .where(
                             WorkOrder.status.in_(("open", "acknowledged")),
                             WorkOrder.issued_at.is_not(None),
                             WorkOrder.dispatch_ready.is_(True),
                             WorkOrder.technician_id.is_(None),
-                            ~attempts.where(~held).exists(),
+                            or_(
+                                receipt.id.is_(None),
+                                outcome == "dispatch_held",
+                                and_(
+                                    outcome == "no_eligible_technician", eligible_roster
+                                ),
+                            ),
                         )
                         .order_by(WorkOrder.reported_at, WorkOrder.id)
                     )

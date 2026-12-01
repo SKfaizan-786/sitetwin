@@ -4,6 +4,7 @@ import { cookies } from "next/headers";
 import { roles, type Role } from "./contracts";
 
 const COOKIE = "sitetwin_demo";
+const ACCOUNT_COOKIE = "sitetwin_session";
 const SESSION_SECONDS = 8 * 60 * 60;
 const tokenNames: Record<Role, string> = {
   resident: "WEB_DEMO_RESIDENT_TOKEN", guard: "WEB_DEMO_GUARD_TOKEN",
@@ -54,11 +55,53 @@ export async function setRole(role: Role, request: Request) {
   const key = secret();
   if (!key || !tokenFor(role)) return false;
   const value = role + "." + (Math.floor(Date.now() / 1000) + SESSION_SECONDS);
-  (await cookies()).set(COOKIE, value + "." + signature(value, key), {
+  const jar = await cookies();
+  jar.delete(ACCOUNT_COOKIE);
+  jar.set(COOKIE, value + "." + signature(value, key), {
     httpOnly: true, sameSite: "lax", path: "/", maxAge: SESSION_SECONDS,
     secure: (process.env.WEB_ORIGIN || request.url).startsWith("https://"),
   });
   return true;
+}
+
+export function backendUrl(path: string) {
+  return new URL("/api/v1/" + path, process.env.SITETWIN_API_URL || "http://127.0.0.1:8000");
+}
+
+export async function accountToken() {
+  return (await cookies()).get(ACCOUNT_COOKIE)?.value;
+}
+
+export async function currentAccount(): Promise<{role: Role; facility: {name: string}} | null> {
+  const token = await accountToken();
+  if (!token) return null;
+  try {
+    const response = await fetch(backendUrl("auth/me"), {
+      headers: {Authorization: "Bearer " + token}, cache: "no-store", redirect: "error",
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) return null;
+    const profile = await response.json();
+    return roles.includes(profile?.role) && typeof profile?.facility?.name === "string"
+      ? {role: profile.role, facility: {name: profile.facility.name}} : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function setAccountSession(token: string, maxAge: number, request: Request) {
+  const jar = await cookies();
+  jar.delete(COOKIE);
+  jar.set(ACCOUNT_COOKIE, token, {
+    httpOnly: true, sameSite: "lax", path: "/", maxAge,
+    secure: (process.env.WEB_ORIGIN || request.url).startsWith("https://"),
+  });
+}
+
+export async function clearSession() {
+  const jar = await cookies();
+  jar.delete(COOKIE);
+  jar.delete(ACCOUNT_COOKIE);
 }
 
 export function sameOrigin(request: Request) {

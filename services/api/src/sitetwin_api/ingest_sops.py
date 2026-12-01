@@ -12,6 +12,7 @@ from sitetwin_api.database import database_engine
 from sitetwin_api.embeddings import Embedder, configured_embedder
 from sitetwin_api.models import SopChunk, Technician, Zone
 from sitetwin_api.sops import SopSection, load_sections
+from sitetwin_facility_db.models import DEMO_FACILITY_ID, Facility
 
 ZONES = (
     ("B", "pump-room", "Basement Pump Room"),
@@ -31,10 +32,21 @@ TECHNICIANS = (
 
 
 async def seed_fixtures(session: AsyncSession) -> None:
+    await session.execute(
+        insert(Facility)
+        .values(
+            id=DEMO_FACILITY_ID,
+            name="Demo Building",
+            slug="demo-building",
+            address_label="Demo Building",
+        )
+        .on_conflict_do_nothing(index_elements=["id"])
+    )
     zones = insert(Zone).values(
         [
             {
                 "id": uuid5(NAMESPACE_URL, f"sitetwin/demo/zone/{floor}/{code}"),
+                "facility_id": DEMO_FACILITY_ID,
                 "building_code": "demo",
                 "floor_code": floor,
                 "zone_code": code,
@@ -46,13 +58,14 @@ async def seed_fixtures(session: AsyncSession) -> None:
     )
     await session.execute(
         zones.on_conflict_do_nothing(
-            index_elements=["building_code", "floor_code", "zone_code"]
+            index_elements=["facility_id", "building_code", "floor_code", "zone_code"]
         )
     )
     technicians = insert(Technician).values(
         [
             {
                 "id": uuid5(NAMESPACE_URL, f"sitetwin/demo/technician/{trade}"),
+                "facility_id": DEMO_FACILITY_ID,
                 "trade": trade,
                 "display_name": name,
             }
@@ -69,7 +82,12 @@ async def ingest_sections(
     client: httpx.AsyncClient,
 ) -> None:
     # The input is the full active corpus. Older versions remain available by ID.
-    existing = {chunk.id: chunk for chunk in await session.scalars(select(SopChunk))}
+    existing = {
+        chunk.id: chunk
+        for chunk in await session.scalars(
+            select(SopChunk).where(SopChunk.facility_id.is_(None))
+        )
+    }
     requested = {section.id: section for section in sections}
     versions = {(section.sop_key, section.version) for section in sections}
     existing_versions = {(chunk.sop_key, chunk.version) for chunk in existing.values()}
@@ -114,7 +132,11 @@ async def ingest_sections(
 
     await session.execute(
         update(SopChunk)
-        .where(SopChunk.active, SopChunk.id.not_in(requested))
+        .where(
+            SopChunk.facility_id.is_(None),
+            SopChunk.active,
+            SopChunk.id.not_in(requested),
+        )
         .values(active=False)
     )
 

@@ -2573,10 +2573,13 @@ version = "0.1.0"
 source = { editable = "services/api" }
 dependencies = [
     { name = "alembic" },
+    { name = "email-validator" },
     { name = "fastapi" },
     { name = "fastmcp" },
+    { name = "httpx" },
     { name = "pillow" },
     { name = "pydantic-ai-slim", extra = ["google", "openai", "openrouter"] },
+    { name = "pyjwt" },
     { name = "python-multipart" },
     { name = "sitetwin-contracts" },
     { name = "sitetwin-facility-db" },
@@ -2586,10 +2589,13 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "alembic", specifier = ">=1.15,<2" },
+    { name = "email-validator", specifier = ">=2,<3" },
     { name = "fastapi", specifier = ">=0.115,<1" },
     { name = "fastmcp", specifier = ">=2.14,<3" },
+    { name = "httpx", specifier = ">=0.28,<1" },
     { name = "pillow", specifier = ">=12,<13" },
     { name = "pydantic-ai-slim", extras = ["google", "openai", "openrouter"], specifier = ">=1.0,<2" },
+    { name = "pyjwt", specifier = ">=2.12,<3" },
     { name = "python-multipart", specifier = ">=0.0.22,<1" },
     { name = "sitetwin-contracts", editable = "packages/contracts" },
     { name = "sitetwin-facility-db", editable = "packages/facility-db" },

@@ -5,7 +5,7 @@ from typing import Literal, Self
 from uuid import UUID
 
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, select
+from sqlalchemy import and_, or_, select
 
 from sitetwin_api.assessment import Citation, DecisionSummary
 from sitetwin_api.intake import AcousticProfile
@@ -20,6 +20,7 @@ from sitetwin_api.settings import Principal
 from sitetwin_contracts.decisions import ApprovedPart
 from sitetwin_contracts.mcp import Domain, Priority, ZoneState
 from sitetwin_facility_db.models import (
+    DEMO_FACILITY_ID,
     AgentTrace,
     SopChunk,
     Technician,
@@ -205,9 +206,17 @@ class OrderDetailView(OrderView):
 
 
 def visible_order(order: WorkOrder | None, principal: Principal) -> WorkOrder:
-    if order is None or (
-        principal.role == "technician"
-        and order.technician_id != UUID(principal.subject)
+    if (
+        order is None
+        or order.facility_id != principal.facility_id
+        or (
+            principal.role == "technician"
+            and order.technician_id != UUID(principal.subject)
+        )
+        or (
+            principal.role in ("resident", "guard")
+            and order.reporter_ref != principal.subject
+        )
     ):
         raise MissingRecord
     return order
@@ -266,7 +275,9 @@ class ReadViews:
     def __init__(self, repo: Repository) -> None:
         self.repo = repo
 
-    async def snapshot(self, *, include_orders: bool = True) -> Snapshot:
+    async def snapshot(
+        self, facility_id: UUID, *, include_orders: bool = True
+    ) -> Snapshot:
         statuses = (
             WorkOrder.status.not_in(("resolved", "dismissed"))
             if include_orders
@@ -280,8 +291,13 @@ class ReadViews:
                 select(Zone, WorkOrder)
                 .outerjoin(
                     WorkOrder,
-                    and_(Zone.id == WorkOrder.zone_id, statuses),
+                    and_(
+                        Zone.id == WorkOrder.zone_id,
+                        Zone.facility_id == WorkOrder.facility_id,
+                        statuses,
+                    ),
                 )
+                .where(Zone.facility_id == facility_id)
                 .order_by(
                     Zone.building_code, Zone.floor_code, Zone.zone_code, WorkOrder.id
                 )
@@ -300,24 +316,23 @@ class ReadViews:
                         )
         return Snapshot(server_time=now, zones=list(zones.values()), work_orders=orders)
 
-    async def report(self, incident_id: UUID) -> ReportView:
+    async def report(self, incident_id: UUID, principal: Principal) -> ReportView:
         async with self.repo.sessions() as session:
-            order = await session.get(WorkOrder, incident_id)
-            if order is None:
-                raise MissingRecord
+            order = visible_order(await session.get(WorkOrder, incident_id), principal)
             return ReportView.from_order(order)
 
     async def orders(
-        self, technician_id: UUID | None, limit: int, offset: int
+        self, principal: Principal, limit: int, offset: int
     ) -> list[OrderView]:
         query = (
             select(WorkOrder)
+            .where(WorkOrder.facility_id == principal.facility_id)
             .order_by(WorkOrder.reported_at.desc(), WorkOrder.id)
             .limit(limit)
             .offset(offset)
         )
-        if technician_id:
-            query = query.where(WorkOrder.technician_id == technician_id)
+        if principal.role == "technician":
+            query = query.where(WorkOrder.technician_id == UUID(principal.subject))
         async with self.repo.sessions() as session:
             now = await self.repo.now(session)
             return [
@@ -332,7 +347,12 @@ class ReadViews:
             order = visible_order(await session.get(WorkOrder, incident_id), principal)
             now = await self.repo.now(session)
             roster = (
-                await session.get(Technician, order.technician_id)
+                await session.scalar(
+                    select(Technician).where(
+                        Technician.id == order.technician_id,
+                        Technician.facility_id == principal.facility_id,
+                    )
+                )
                 if order.technician_id
                 else None
             )
@@ -347,7 +367,11 @@ class ReadViews:
                         select(SopChunk).where(
                             SopChunk.id.in_(
                                 [citation.chunk_id for citation in citations]
-                            )
+                            ),
+                            or_(
+                                SopChunk.facility_id.is_(None),
+                                SopChunk.facility_id == principal.facility_id,
+                            ),
                         )
                     )
                 }
@@ -386,6 +410,7 @@ class ReadViews:
             can_simulate_sla_breach=(
                 simulation_enabled
                 and principal.role == "manager"
+                and principal.facility_id == DEMO_FACILITY_ID
                 and can_simulate_sla_breach(order)
             ),
         )
@@ -404,11 +429,7 @@ class ReadViews:
 
     async def progress(self, incident_id: UUID, principal: Principal) -> TriageProgress:
         async with self.repo.sessions() as session:
-            order = await session.get(WorkOrder, incident_id)
-            if order is None or (
-                principal.role != "manager" and order.reporter_ref != principal.subject
-            ):
-                raise MissingRecord
+            order = visible_order(await session.get(WorkOrder, incident_id), principal)
             rows = await session.execute(
                 select(AgentTrace.event, AgentTrace.tool_name, AgentTrace.details)
                 .where(
@@ -419,10 +440,9 @@ class ReadViews:
             )
             return triage_progress(order, list(rows.tuples()))
 
-    async def traces(self, incident_id: UUID) -> list[TraceView]:
+    async def traces(self, incident_id: UUID, principal: Principal) -> list[TraceView]:
         async with self.repo.sessions() as session:
-            if await session.get(WorkOrder, incident_id) is None:
-                raise MissingRecord
+            visible_order(await session.get(WorkOrder, incident_id), principal)
             traces = await session.scalars(
                 select(AgentTrace)
                 .where(
@@ -437,14 +457,14 @@ class ReadViews:
                 for row in traces
             ]
 
-    async def stream(self, interval: float) -> AsyncIterator[str]:
-        snapshot = await self.snapshot()
+    async def stream(self, interval: float, facility_id: UUID) -> AsyncIterator[str]:
+        snapshot = await self.snapshot(facility_id)
         yield event("snapshot", snapshot)
         zones, orders = by_id(snapshot)
         elapsed = 0.0
         while True:
             await asyncio.sleep(interval)
-            snapshot = await self.snapshot()
+            snapshot = await self.snapshot(facility_id)
             next_zones, next_orders = by_id(snapshot)
             if zones.keys() - next_zones.keys() or orders.keys() - next_orders.keys():
                 yield event("snapshot", snapshot)
