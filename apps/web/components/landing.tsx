@@ -21,7 +21,6 @@ function BuildingDrawing({incident}: {incident: boolean}) {
     </g>)}
     <g stroke={incident ? "#ff9a67" : "#e4ab64"}>{incident && <circle className="shaft-ping" cx="303" cy="166" r="16" fill="#b33440" fillOpacity=".4" strokeWidth="3"/>}<circle cx="303" cy="166" r="14" fill="none"/><circle cx="303" cy="166" r="5" fill="#ffce7f"/><path d="M316 158l46-43h109" fill="none"/></g>
     <text x="363" y="106" fill="#f8dec0" fontSize="11">Electrical shaft</text></g>
-    <text x="34" y="368" fill="#ceddcd" fontSize="12">DEMO BUILDING</text>
   </svg>;
 }
 
@@ -57,6 +56,7 @@ const workflow = [
   {icon: BookOpenCheck, title: "Ground the diagnosis", body: "AI retrieves the relevant SOP section and flags uncertain evidence for review."},
   {icon: Layers3, title: "Dispatch and track", body: "MCP assigns eligible technicians. The live twin shows each incident, priority, and SLA deadline."},
 ];
+const telemetry = ["P1 Electrical Arcing · 1.8s Triage", "Terrace Tank Overflow · SOP-PLUMB-01", "HVAC Compressor Vibration · Auto-Dispatched", "Structural Crack · SLA Escalated"];
 const domains = [
   {icon: Zap, name: "Electrical & Motor"}, {icon: Droplets, name: "Plumbing & Water"},
   {icon: Fan, name: "HVAC & AC"}, {icon: Building2, name: "Civil & Safety"},
@@ -78,20 +78,31 @@ export function Landing({demoRole}: {demoRole?: Role}) {
       <div className="button-row"><button className="button button-primary" {...demo.buttonProps}>Try Live Demo Complex <ArrowRight size={16} strokeWidth={1.5}/></button>
         <Link className="button button-outline" href="/register">Create Your Facility Account</Link></div></div>
       <figure className="drawing-panel"><figcaption><BadgeIcon icon={Layers3}/> Facility digital twin <small>Section view</small></figcaption>
-        <BuildingDrawing incident={incident}/>
+        <div className="hero-plan"><BuildingDrawing incident={incident}/><span className="drawing-label">DEMO BUILDING</span></div>
         <div className="simulation"><button type="button" aria-pressed={incident} onClick={() => setIncident(!incident)}>
           <span className="switch-track" aria-hidden="true"/>Simulate Incident</button>
           <span className="simulation-status" role="status">{incident && <span className="incident-toast">WO-1042 · P1 Arcing · SOP-ELEC-01 · Dispatched</span>}</span>
         </div></figure>
     </section>
-    <section id="how-it-works" className="workflow" aria-label="How SiteTwin works">{workflow.map(({icon,title,body}) =>
-      <article key={title}><BadgeIcon icon={icon}/><h2>{title}</h2><p>{body}</p></article>)}</section>
+    <section id="how-it-works" className="workflow" aria-label="How SiteTwin works">{workflow.map(({icon,title,body}, index) =>
+      <article key={title}><span className="step-number">{String(index + 1).padStart(2, "0")}</span><BadgeIcon icon={icon}/><h2>{title}</h2><p>{body}</p></article>)}</section>
+    <aside className="telemetry" aria-label="Sample facility telemetry">
+      <span className="ticker-label"><AudioLines size={16} strokeWidth={1.5}/>Demo telemetry</span>
+      <div className="ticker-window" tabIndex={0}><div className="ticker-track">{[false,true].map(copy =>
+        <ul key={String(copy)} aria-hidden={copy || undefined}>{telemetry.map(event => <li key={event}>{event}</li>)}</ul>)}</div></div>
+    </aside>
     <section id="domains" className="facility-use"><div><h2>Four fault domains,<br/> one facility team</h2>
       <ul className="domain-list">{domains.map(({name,icon}) => <li key={name}><BadgeIcon icon={icon}/>{name}</li>)}</ul></div>
       <PersonaPreview/></section>
     <section id="judge-quickstart" className="quickstart"><h2>30-second judge quickstart</h2>
-      <ol>{[{icon: Building2, title:"Open Live Demo Complex (No Login)"},{icon:ScanLine,title:"Scan or Pick a Sample Fault"},{icon:ClipboardList,title:"Inspect Live MCP & SOP Trace"}].map(({icon,title},i) =>
-        <li key={title}><BadgeIcon icon={icon}/><strong>{i+1}. {title}</strong></li>)}</ol></section>
+      <ol>{[
+        {icon:Building2, title:"Open Live Demo Complex (No Login)", subtitle:"Enter the shared demo workspace."},
+        {icon:ScanLine, title:"Scan or Pick a Sample Fault", subtitle:"Capture evidence or use a sample photo."},
+        {icon:ClipboardList, title:"Inspect Live MCP & SOP Trace", subtitle:"Follow the tool calls and cited SOP."},
+      ].map(({icon,title,subtitle},i) => {
+        const content = <><BadgeIcon icon={icon}/><span><strong>{i+1}. {title}</strong><small>{subtitle}</small></span></>;
+        return <li key={title}><button className="quick-step" {...demo.buttonProps}>{content}</button></li>;
+      })}</ol></section>
     <footer className="public-footer"><div><Wordmark/><p>From field report to assigned repair.</p></div>
       <div><h3>Explore</h3><button {...demo.buttonProps}>Live Demo Complex</button><a href={repo}>GitHub Repo</a><a href={repo+"/blob/main/CODEX_EVIDENCE.md"}>CODEX_EVIDENCE.md</a></div>
       <div><h3>Set up your facility</h3><Link className="button cream-cta" href="/register">Create an account <ArrowRight size={16} strokeWidth={1.5}/></Link></div>
