@@ -30,6 +30,7 @@ from sitetwin_api.repository import (
 )
 from sitetwin_api.settings import Principal, Settings
 from sitetwin_api.views import (
+    LocationView,
     OrderDetailView,
     OrderView,
     ReadViews,
@@ -286,6 +287,10 @@ def create_app(
         if result.status == "reported":
             response.status_code = 202
         return result
+
+    @app.get("/api/v1/facility/locations", tags=["Facility"])
+    async def locations(principal: Reporter) -> list[LocationView]:
+        return await views.locations(principal.facility_id)
 
     @app.get("/api/v1/twin/zones", tags=["Twin"])
     async def zones(principal: Manager) -> ZoneList:

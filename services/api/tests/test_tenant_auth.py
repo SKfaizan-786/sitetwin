@@ -540,3 +540,28 @@ async def test_join_facility(live, role):
         assert members[0]["role"] == role and members[0]["created_at"]
     token = bearer(response.json()["access_token"])
     assert (await client.get(directory_path, headers=token)).status_code == 403
+
+
+@pytest.mark.parametrize("role", ["resident", "guard"])
+async def test_joined_reporter_sees_only_own_location_choices(live, role):
+    client, *_ = live
+    east, _ = await signup(client, "east")
+    west, _ = await signup(client, "west")
+    zone = await add_zone(client, east, "East pump")
+    await add_zone(client, west, "West pump")
+    joined = await client.post(
+        f"{AUTH}/join",
+        json={
+            "name": "Member",
+            "email": "member@example.com",
+            "password": PASSWORD,
+            "role": role,
+            "facility_slug": "east",
+        },
+    )
+    assert joined.status_code == 201
+    headers = bearer(joined.json()["access_token"])
+    locations = await client.get(f"{FACILITY}/locations", headers=headers)
+    assert locations.status_code == 200
+    assert locations.json() == [ZONE | {"id": zone["id"], "label": "East pump"}]
+    assert (await client.get(ZONES, headers=headers)).status_code == 403

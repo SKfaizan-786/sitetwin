@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Workspace } from "@/components/workspace";
 import { Intake } from "@/components/intake";
 import { OrderActions, OrderDetail } from "@/components/orders";
 import { FloorPlan } from "@/components/floor-plan";
@@ -14,6 +15,8 @@ vi.mock("@/lib/session", () => ({
   accountToken: async () => "test-session",
   backendUrl: (path:string) => "http://api.test/api/v1/" + path,
 }));
+
+vi.mock("next/navigation", async importOriginal => ({...await importOriginal<typeof import("next/navigation")>(), useRouter:()=>({})}));
 
 const request = vi.fn<typeof fetch>();
 const zone = zoneSeeds[0];
@@ -56,6 +59,18 @@ function denySensors() {
     getUserMedia: vi.fn().mockRejectedValue(new DOMException("Denied", "NotAllowedError")),
   }});
 }
+
+it("loads a joined resident's building, floor and zone from the reporter endpoint", async () => {
+  const path = "facility/locations";
+  expect(allowed("resident", "GET", path)).toBe(true);
+  request.mockResolvedValueOnce(Response.json([{id:zone.id, building_code:"Tower-A", floor_code:"2", zone_code:"pump", label:"East pump"}]));
+  render(<Workspace initialRole="resident" available={[]} signedIn facilityName="East"/>);
+  await screen.findByRole("option", {name:"Tower-A"});
+  fireEvent.change(screen.getByLabelText("Building"), {target:{value:"Tower-A"}});
+  fireEvent.change(screen.getByLabelText("Floor"), {target:{value:"2"}});
+  expect(within(screen.getByLabelText("Zone")).getByRole("option", {name:"East pump"}).getAttribute("value")).toBe(zone.id);
+  expect(request.mock.calls.map(([url])=>url)).toEqual(["/api/backend/"+path]);
+});
 
 describe("phone evidence", () => {
   it.each([44100, 48000])("extracts Hann FFT features from 440 Hz at %i Hz", (rate) => {

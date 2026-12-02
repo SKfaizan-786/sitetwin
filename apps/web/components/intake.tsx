@@ -16,6 +16,8 @@ const samples = [
   {name: "Civil", slug: "civil", zoneIndex: 1, frequency: 165},
 ];
 
+type ReportLocation = Pick<Zone, "id" | "label" | keyof ZoneTag>;
+
 export function reportData(tag: ZoneTag, incident: string, options: {
   photo?: File | null; acoustic?: AcousticProfile; gps?: GPS | null; danger?: Danger | "";
   retake?: string;
@@ -36,7 +38,7 @@ export function reportData(tag: ZoneTag, incident: string, options: {
 export function Intake({demo = true}: {demo?: boolean}) {
   const [photo, setPhoto] = useState<File | null>(null);
   const [preview, setPreview] = useState("");
-  const [tenantZones, setTenantZones] = useState<Zone[]>([]);
+  const [tenantZones, setTenantZones] = useState<ReportLocation[]>([]);
   const [building, setBuilding] = useState(demo ? "demo" : "");
   const [floor, setFloor] = useState("");
   const [zoneId, setZoneId] = useState("");
@@ -71,8 +73,8 @@ export function Intake({demo = true}: {demo?: boolean}) {
   useEffect(() => {
     if (demo) return;
     const controller = new AbortController();
-    void api<{zones: Zone[]}>("twin/zones", {signal: controller.signal})
-      .then(({zones}) => setTenantZones(zones))
+    void api<ReportLocation[]>("facility/locations", {signal: controller.signal})
+      .then(setTenantZones)
       .catch(() => { if (!controller.signal.aborted) setError("Could not load facility zones."); });
     return () => controller.abort();
   }, [demo]);
