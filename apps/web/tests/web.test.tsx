@@ -9,6 +9,12 @@ import { allowed } from "@/lib/proxy-policy";
 import { parseFrame, useTwin } from "@/lib/twin-store";
 import { zoneSeeds } from "@/lib/zones";
 
+vi.mock("@/lib/session", () => ({
+  currentAccount: async () => ({role:"manager"}),
+  accountToken: async () => "test-session",
+  backendUrl: (path:string) => "http://api.test/api/v1/" + path,
+}));
+
 const request = vi.fn<typeof fetch>();
 const zone = zoneSeeds[0];
 const incidentId = "529da93c-6b00-4677-b038-38cd654863f4";
@@ -231,6 +237,22 @@ describe("manager and technician actions", () => {
     const citation = screen.getByText("SOP-ELEC-01 v1").closest("summary")!;
     fireEvent.click(citation);
     expect(screen.getByText(/## SOP-ELEC-01 — Motor/)).toBeTruthy();
+  });
+
+  it("confirms the matched facility zone from a shared held P1 job", async () => {
+    const {default: JobPage} = await import("@/app/jobs/[id]/page");
+    const held = {...order, issued_at:order.reported_at, status:"open", priority:"P1"};
+    request.mockImplementation(async url => {
+      if (String(url).endsWith("/twin/zones")) return Response.json({zones:[zoneSeeds[1], zone]});
+      return Response.json(held);
+    });
+    render(await JobPage({params:Promise.resolve({id:incidentId})}));
+    fireEvent.click(screen.getByRole("button", {name:"Confirm Zone"}));
+    await screen.findByText("Zone confirmation recorded.");
+    const call = request.mock.calls.find(([url]) => String(url).endsWith("/confirm-zone"));
+    expect(JSON.parse(String(call?.[1]?.body))).toEqual({
+      building_code:zone.building_code, floor_code:zone.floor_code, zone_code:zone.zone_code,
+    });
   });
 
   it("calls confirmation, rerun, and dismissal with the backend's exact payloads", async () => {
