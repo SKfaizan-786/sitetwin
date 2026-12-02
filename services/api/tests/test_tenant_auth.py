@@ -526,3 +526,17 @@ async def test_join_facility(live, role):
     assert (
         await client.post(f"{AUTH}/join", json=body | {"role": "manager"})
     ).status_code == 422
+    other, _ = await signup(client, "west")
+    directory_path = f"{FACILITY}/members"
+    hidden = await client.get(directory_path, headers=other)
+    assert hidden.json() == {"technicians": [], "residents_and_guards": []}
+    directory = (await client.get(directory_path, headers=manager)).json()
+    members = directory["technicians"] + directory["residents_and_guards"]
+    assert [m["email"] for m in members] == [body["email"]]
+    assert "password_hash" not in members[0]
+    if role == "technician":
+        assert members[0]["active"] and members[0]["trade"] == "plumbing"
+    else:
+        assert members[0]["role"] == role and members[0]["created_at"]
+    token = bearer(response.json()["access_token"])
+    assert (await client.get(directory_path, headers=token)).status_code == 403

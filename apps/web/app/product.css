@@ -40,3 +40,11 @@
 .facility-use dl {display:grid;grid-template-columns:auto 1fr;gap:.8rem 1.5rem;}
 .facility-use dt {font-weight:700;}
 .facility-use footer {display:flex;justify-content:space-between;gap:1rem;padding:1rem 1.4rem;margin-top:2rem;background:#213f35;color:#fff;border-radius:.65rem;}
+
+.block-tabs {display:flex;gap:.4rem;flex-wrap:wrap;border-bottom:1px solid #cbd6ca;margin-bottom:.7rem;}
+.block-tabs button {padding:.6rem .85rem;border-bottom:2px solid transparent;}
+.block-tabs button[aria-pressed=true] {border-color:#496951;color:#294531;font-weight:700;}
+.team-directory {margin:1.25rem 0;}
+.team-directory h2 {margin-top:1rem;}
+.team-directory li {padding:.5rem 0;border-bottom:1px solid #dde5db;overflow-wrap:anywhere;}
+.team-directory small {display:block;color:var(--muted);}

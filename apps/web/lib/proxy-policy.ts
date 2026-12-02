@@ -10,7 +10,7 @@ export function allowed(role: Role, method: string, path: string) {
   const action = incident.exec(path)?.[1];
   const orderAction = workOrder.exec(path)?.[1];
   if (method === "GET") {
-    if (path === "facility/technicians") return role === "manager";
+    if (path === "facility/technicians" || path === "facility/members") return role === "manager";
     if (path === "work-orders" || orderAction === "detail" || orderAction === "thumbnail") return orders;
     if (action === "progress") return reporter;
     return role === "manager" && (path === "twin/stream" || path === "twin/zones" || action === "traces");

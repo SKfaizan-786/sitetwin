@@ -142,6 +142,20 @@ class TechnicianView(BaseModel):
     on_duty: bool
 
 
+class ResidentOrGuardView(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    name: str
+    email: str
+    role: Literal["resident", "guard"]
+    created_at: datetime
+
+
+class FacilityMembers(BaseModel):
+    technicians: list[TechnicianView]
+    residents_and_guards: list[ResidentOrGuardView]
+
+
 def derive_password(password: str, salt: bytes) -> bytes:
     return scrypt(
         password.encode(), salt=salt, n=2**15, r=8, p=3, maxmem=64 * 1024**2, dklen=32
@@ -343,6 +357,25 @@ def account_routes(repo: Repository, settings: Settings) -> APIRouter:
                 .order_by(Technician.display_name, Technician.id)
             )
             return [TechnicianView.model_validate(row) for row in rows]
+
+    @router.get("/facility/members", tags=["Facility"])
+    async def members(principal: Manager) -> FacilityMembers:
+        roster = await technicians(principal)
+        async with repo.sessions() as session:
+            rows = await session.scalars(
+                select(User)
+                .where(
+                    User.facility_id == principal.facility_id,
+                    User.role.in_(("resident", "guard")),
+                )
+                .order_by(User.name, User.id)
+            )
+            return FacilityMembers(
+                technicians=roster,
+                residents_and_guards=[
+                    ResidentOrGuardView.model_validate(row) for row in rows
+                ],
+            )
 
     @router.post("/facility/technicians", tags=["Facility"], status_code=201)
     async def add_technician(

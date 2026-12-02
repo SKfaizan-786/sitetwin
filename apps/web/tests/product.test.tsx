@@ -41,13 +41,17 @@ it("posts a starter zone and technician to the facility APIs",async()=>{
   await screen.findByRole("status");
   expect(fetcher.mock.calls[0][0]).toBe("/api/backend/facility/zones");
   expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toEqual({building_code:"Tower-A",floor_code:"2",zone_code:"Electrical-Shaft",label:"Electrical Shaft"});
+  fetcher.mockResolvedValueOnce(Response.json({technicians:[],residents_and_guards:[]}));
   fireEvent.click(screen.getByRole("button",{name:"Continue to technicians"}));
+  await screen.findByText("Technicians Roster (0)");
+  fetcher.mockResolvedValueOnce(Response.json({})).mockResolvedValueOnce(Response.json({technicians:[],residents_and_guards:[]}));
+  fireEvent.click(screen.getByRole("button",{name:"+ Add technician manually"}));
   enter("Name","Synthetic Technician");enter("Email","tech@example.com");enter("Trade","hvac_ac");
   fireEvent.change(screen.getByLabelText(/Initial password/),{target:{value:"synthetic password"}});
   fireEvent.click(screen.getByRole("button",{name:"Create technician account"}));
   await screen.findByRole("status");
-  expect(fetcher.mock.calls[1][0]).toBe("/api/backend/facility/technicians");
-  expect(JSON.parse(String(fetcher.mock.calls[1][1]?.body))).toEqual({trade:"hvac_ac",name:"Synthetic Technician",email:"tech@example.com",password:"synthetic password"});
+  expect(fetcher.mock.calls[2][0]).toBe("/api/backend/facility/technicians");
+  expect(JSON.parse(String(fetcher.mock.calls[2][1]?.body))).toEqual({trade:"hvac_ac",name:"Synthetic Technician",email:"tech@example.com",password:"synthetic password"});
 });
 
 it("groups custom rooms by block and floor with live SLA and keyboard selection",()=>{
@@ -57,16 +61,19 @@ it("groups custom rooms by block and floor with live SLA and keyboard selection"
     {...zoneSeeds[1],building_code:"B",floor_code:"2"},{...zoneSeeds[2],building_code:"B",floor_code:"Terrace"}];
   const {container}=render(<CustomPlan zones={zones} selected={null} offset={0} onSelect={select}/>);
   expect(container.querySelectorAll("svg.custom-plan")).toHaveLength(1);
-  expect(screen.getAllByRole("button").slice(0,4).map(b=>b.textContent)).toEqual(["All Floors","Ground","2","Terrace"]);
-  const outlines=container.querySelectorAll(".room-outline");
-  expect(outlines[0].getAttribute("y")).toBe(outlines[1].getAttribute("y"));
-  expect(outlines[0].getAttribute("x")).not.toBe(outlines[1].getAttribute("x"));
-  expect(outlines[2].getAttribute("y")).not.toBe(outlines[0].getAttribute("y"));
   expect(container.querySelector(".room-sla text")?.textContent).toBe("Escalated");
   fireEvent.keyDown(screen.getByRole("button",{name:/Basement Pump Room/}),{key:"Enter"});
   expect(select).toHaveBeenCalledWith(zones[0].id);
+  expect(screen.queryByRole("button",{name:"Terrace"})).toBeNull();
+  fireEvent.click(screen.getByRole("button",{name:"B"}));
+  const terrace=screen.getByLabelText("B / Terrace");
+  const outline=terrace.querySelector(".room-outline");
+  const width=outline?.getAttribute("width");
   fireEvent.click(screen.getByRole("button",{name:"2"}));
-  expect(screen.queryByLabelText("B / Terrace")).toBeNull();
+  expect(terrace.querySelector(".room-filtered")).toBeTruthy();
+  expect(terrace.querySelector(".room-outline")).toBe(outline);
+  expect(outline?.getAttribute("width")).toBe(width);
+
   expect(screen.getByLabelText("B / 2")).toBeTruthy();
 });
 
@@ -87,4 +94,19 @@ it.each(["resident","technician"])("joins an existing facility as a %s",async ro
   fireEvent.click(screen.getByRole("button",{name:"Join facility"}));
   await waitFor(()=>expect(fetcher).toHaveBeenCalled());
   expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toMatchObject({action:"join",facility_slug:"east",role,...(role==="technician"?{trade:"plumbing"}:{})});
+});
+
+it("shows the join code and live team lists before the manual form",async()=>{
+  fetcher.mockResolvedValueOnce(Response.json({
+    technicians:[{id:"t",display_name:"Sample Tech",email:"tech@example.com",trade:"plumbing",active:true}],
+    residents_and_guards:[{id:"r",name:"Sample Resident",email:"resident@example.com",role:"resident"}],
+  }));
+  render(<FacilitySetup slug="west-towers" onTwin={()=>{}}/>);
+  fireEvent.click(screen.getByRole("button",{name:/Team & Roster/}));
+  expect(await screen.findByText("Technicians Roster (1)")).toBeTruthy();
+  expect(screen.getByText("Residents & Guards (1)")).toBeTruthy();
+  expect(screen.getByText("tech@example.com")).toBeTruthy();
+  expect(screen.getByText("resident@example.com")).toBeTruthy();
+  expect(screen.getByText("west-towers")).toBeTruthy();
+  expect(screen.queryByText("Create technician account")).toBeNull();
 });

@@ -74,14 +74,20 @@ export function CustomPlan({zones, selected, offset, onSelect}:{
 }) {
   const now=useClock()+offset;
   const [filter,setFilter]=useState<string|null>(null);
-  const floors=[...new Set(zones.map(zone=>zone.floor_code))].sort((a,b)=>floorRank(a)-floorRank(b) || a.localeCompare(b,undefined,{numeric:true}));
+  const [selectedBlock,setBlock]=useState<string|null>(null);
+  const blocks=[...new Set(zones.map(zone=>zone.building_code))].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
+  const block=selectedBlock && blocks.includes(selectedBlock)?selectedBlock:blocks[0];
+  const blockZones=zones.filter(zone=>zone.building_code===block);
+  const floors=[...new Set(blockZones.map(zone=>zone.floor_code))].sort((a,b)=>floorRank(a)-floorRank(b) || a.localeCompare(b,undefined,{numeric:true}));
   const active=filter && floors.includes(filter)?filter:null;
-  const rooms=zones.filter(zone=>!active || zone.floor_code===active).sort((a,b)=>
+  const rooms=blockZones.sort((a,b)=>
     floors.indexOf(a.floor_code)-floors.indexOf(b.floor_code) || a.building_code.localeCompare(b.building_code,undefined,{numeric:true}) || a.label.localeCompare(b.label));
   const columns=rooms.length<=4 ? 2 : 3;
   const rows=Math.ceil(rooms.length/columns);
   const height=60+rows*150;
-  return <><div className="floor-filters" role="group" aria-label="Filter floor plan">
+  return <>{blocks.length>1 && <div className="block-tabs" role="group" aria-label="Choose block">
+    {blocks.map(code=><button key={code} aria-pressed={block===code} onClick={()=>{setBlock(code);setFilter(null);}}>{code.replace(/[-_]/g," ")}</button>)}</div>}
+    <div className="floor-filters" role="group" aria-label="Filter floor plan">
     <button aria-pressed={!active} onClick={()=>setFilter(null)}>All Floors</button>
     {floors.map(floor=><button key={floor} aria-pressed={active===floor} onClick={()=>setFilter(floor)}>{floor}</button>)}
     </div><div className="plan-scroll"><svg className="floor-plan custom-plan" viewBox={`0 0 714 ${height}`} aria-label="Facility floor plan">
@@ -91,13 +97,14 @@ export function CustomPlan({zones, selected, offset, onSelect}:{
       <text x="655" y="23" className="svg-note">N &uarr;</text>
       {rooms.map((room,index)=>{
         const row=Math.floor(index/columns);
-        const width=660/Math.min(columns,rooms.length-row*columns);
+        const width=660/columns;
         const x=27+index%columns*width, y=42+row*150;
         const location=room.building_code+" / "+room.floor_code;
         return <g key={room.id} aria-label={location}>
           <text x={x+4} y={y+13} className="svg-note"><title>{location}</title>{location.length>26?location.slice(0,25)+"…":location}</text>
           <PlanRoom zone={room} fallbackId={room.id} elementId={"room-"+room.id} label={room.label.slice(0,23)} fullLabel={room.label}
-            xy={[x,y+20,width-8,116]} selected={selected} now={now} onSelect={onSelect}/>
+            hidden={Boolean(active && active!==room.floor_code)} xy={[x,y+20,width-8,116]} selected={selected} now={now} onSelect={onSelect}/>
+          <path pointerEvents="none" d={`M${x+width-46} ${y+136}v-16a16 16 0 0 1 16 16`} fill="none" stroke="#9aae9e"/>
           <path d={`M${x} ${y+143}h${width}`} stroke="#b9c8bd" strokeDasharray="5 4"/>
         </g>;
       })}
