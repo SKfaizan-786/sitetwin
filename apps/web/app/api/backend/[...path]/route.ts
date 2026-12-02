@@ -1,4 +1,4 @@
-import { accountToken, backendUrl, currentRole, sameOrigin, tokenFor } from "@/lib/session";
+import { accountToken, backendUrl, currentDemo, sameOrigin, tokenFor } from "@/lib/session";
 import { allowed } from "@/lib/proxy-policy";
 import { roles } from "@/lib/contracts";
 import { forwardedAddress } from "@/lib/client-address.mjs";
@@ -7,8 +7,9 @@ export const runtime = "nodejs";
 
 async function proxy(request: Request, context: {params: Promise<{path: string[]}>}) {
   const token = await accountToken();
-  const role = token ? null : await currentRole();
-  const bearer = token ?? (role ? tokenFor(role) : undefined);
+  const demo = token ? null : await currentDemo();
+  const role=demo?.role;
+  const bearer = token ?? (role ? tokenFor(role,demo?.trade) : undefined);
   if (!bearer) return Response.json({detail: "Sign in to continue"}, {status: 401});
   const path = (await context.params).path.join("/");
   // FastAPI validates the account token and enforces the account's role and tenant.

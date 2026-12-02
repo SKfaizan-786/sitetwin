@@ -1,17 +1,18 @@
 import Link from "next/link";
 import {notFound, redirect} from "next/navigation";
 import {OrderDetail} from "@/components/orders";
-import {accountToken, backendUrl, currentAccount, currentRole, tokenFor} from "@/lib/session";
+import {accountToken, backendUrl, currentAccount, currentDemo, tokenFor} from "@/lib/session";
 import type {WorkOrderDetail, Zone, ZoneTag} from "@/lib/contracts";
 
 export default async function JobPage({params}:{params:Promise<{id:string}>}) {
   const {id}=await params;
   if(!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) notFound();
   const account=await currentAccount();
-  const role=account?.role ?? await currentRole();
+  const demo=account?null:await currentDemo();
+  const role=account?.role ?? demo?.role;
   if(!role) redirect("/login?job="+id);
   if(role!=="manager" && role!=="technician") notFound();
-  const token=account?await accountToken():tokenFor(role);
+  const token=account?await accountToken():tokenFor(role,demo?.trade);
   const options: RequestInit = {headers:{Authorization:"Bearer "+token},cache:"no-store",redirect:"error"};
   const response=await fetch(backendUrl("work-orders/"+id+"/detail"), options);
   if(response.status===401) redirect("/login?job="+id);

@@ -1,5 +1,6 @@
 "use client";
 
+import { Building2, Droplets, Wind, Zap } from "lucide-react";
 import {useState} from "react";
 import { statusLabels, zoneSeeds } from "@/lib/zones";
 import type { Incident, Zone } from "@/lib/contracts";
@@ -24,10 +25,24 @@ function leadingIncident(incidents: Incident[]) {
   )[0];
 }
 
+const icons = {electrical:Zap, water:Droplets, hvac:Wind, common:Building2};
+export function zoneDomain(name: string) {
+  if (/electrical|panel|shaft/i.test(name)) return "electrical";
+  if (/pump|water|tank/i.test(name)) return "water";
+  if (/hvac|ahu|\bac\b/i.test(name.replaceAll("_", " "))) return "hvac";
+  return "common";
+}
+
+export function FloorSummary({label,zones}: {label:string; zones:Zone[]}) {
+  const issues=zones.reduce((sum,z)=>sum+z.active_incidents.length,0);
+  return <p className="floor-summary">{label} · {zones.length} {zones.length===1?"zone":"zones"} monitored · {issues} active {issues===1?"issue":"issues"}</p>;
+}
+
 function PlanRoom({zone, label, fullLabel, elementId, fallbackId, xy: [x,y,w,h], selected, hidden=false, now, onSelect}: {
   zone?:Zone; label:string; fullLabel:string; elementId:string; fallbackId:string;
   xy:readonly number[]; selected?:string|null; hidden?:boolean; now:number; onSelect:(id:string)=>void;
 }) {
+  const Icon = icons[zoneDomain(fullLabel+" "+(zone?.zone_code ?? ""))];
   const state = zone?.view_state;
   const id = zone?.id ?? fallbackId;
   const count = zone?.active_incidents.length ?? 0;
@@ -46,9 +61,7 @@ function PlanRoom({zone, label, fullLabel, elementId, fallbackId, xy: [x,y,w,h],
     }}>
     <title>{fullLabel + " · " + tooltip}</title>
     <rect className="room-outline" x={x} y={y} width={w} height={h} />
-    {count ? <g transform={`translate(${x + 12} ${y + 14})`} className="room-fault" aria-hidden="true">
-      <path d="M10 1 19 17H1L10 1Z M10 7v4 M10 14h.01"/>
-    </g> : <path className="room-detail" d={`M${x+12} ${y+33}v-17h24v17z M${x+19} ${y+16}v17 M${x+26} ${y+16}v17 M${x+12} ${y+24}h24`} />}
+    <Icon x={x+12} y={y+12} size={24} strokeWidth={1.5} aria-hidden="true"/>
     <text x={x + 12} y={y + 64} className="room-label">{label}</text>
     {count > 0 && <g aria-hidden="true" transform={`translate(${x + 16} ${y + 81})`}>
       <circle r="5" className="room-radar"/><circle r="3.6" className="room-dot"/>
@@ -90,7 +103,7 @@ export function CustomPlan({zones, selected, offset, onSelect}:{
     <div className="floor-filters" role="group" aria-label="Filter floor plan">
     <button aria-pressed={!active} onClick={()=>setFilter(null)}>All Floors</button>
     {floors.map(floor=><button key={floor} aria-pressed={active===floor} onClick={()=>setFilter(floor)}>{floor}</button>)}
-    </div><div className="plan-scroll"><svg className="floor-plan custom-plan" viewBox={`0 0 714 ${height}`} aria-label="Facility floor plan">
+    </div>{active && <FloorSummary label={active} zones={blockZones.filter(z=>z.floor_code===active)}/>}<div className="plan-scroll"><svg className="floor-plan custom-plan" viewBox={`0 0 714 ${height}`} aria-label="Facility floor plan">
       <defs><pattern id="facility-grid" width="14" height="14" patternUnits="userSpaceOnUse"><path d="M14 0H0V14" fill="none" stroke="#dce6df"/></pattern></defs>
       <rect width="714" height={height} fill="url(#facility-grid)"/>
       <rect x="15" y="32" width="684" height={height-46} fill="#fcfdf9" stroke="#99aaa4" strokeWidth="2"/>

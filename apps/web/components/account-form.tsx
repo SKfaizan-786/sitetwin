@@ -1,5 +1,7 @@
 "use client";
 
+import { SelectField } from "./ui/select-field";
+
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
@@ -73,8 +75,8 @@ export function AccountForm({register = false, destination="/workspace", demoRol
           <button type="button" key={label} disabled={locked} aria-pressed={join === Boolean(i)} onClick={() => {setJoin(Boolean(i));setError("");}}>{label}</button>)}</div>}
         {register && <><label>Your name<input required name="name" autoComplete="name" maxLength={160}/></label>
           {join ? <><label>Facility Join Code<input required name="facility_slug" maxLength={80}/></label>
-            <label>Role<select name="role" value={role} onChange={e=>setRole(e.target.value)}><option value="resident">Resident</option><option value="guard">Guard</option><option value="technician">Technician</option></select></label>
-            {role === "technician" && <label>Trade<select name="trade"><option value="electrical_motor">Electrical / motor</option><option value="plumbing">Plumbing</option><option value="hvac_ac">HVAC / AC</option><option value="civil_safety">Civil safety</option></select></label>}</> : <FacilityFields/>}</>}
+            <label>Role<SelectField label="Role" name="role" value={role} onValueChange={value=>setRole(value)}><option value="resident">Resident</option><option value="guard">Guard</option><option value="technician">Technician</option></SelectField></label>
+            {role === "technician" && <label>Trade<SelectField label="Trade" name="trade"><option value="electrical_motor">Electrical / motor</option><option value="plumbing">Plumbing</option><option value="hvac_ac">HVAC / AC</option><option value="civil_safety">Civil safety</option></SelectField></label>}</> : <FacilityFields/>}</>}
         <label>{register && !join ? "Work email" : "Email"}<input required type="email" autoComplete="username" name="email"/></label>
         <div><label htmlFor="account-password">Password</label><div className="password-field"><input id="account-password" required type={visible ? "text" : "password"} name="password"
           autoComplete={register ? "new-password" : "current-password"} minLength={register ? 12 : 1} maxLength={256} aria-describedby={register ? "password-hint" : undefined}/>

@@ -44,7 +44,7 @@ export async function POST(request: Request) {
       return Response.json({detail: "Sign-in is unavailable. Try again shortly."}, {status: 502, headers: noCache});
     }
   }
-  if (body?.action || !roles.includes(body?.role as Role) || !(await setRole(body.role as Role, request))) {
+  if (body?.action || !roles.includes(body?.role as Role) || !(await setRole(body.role as Role, request, body.trade))) {
     return Response.json({detail: "Demo role unavailable"}, {status: 403});
   }
   return Response.json({role: body.role}, {headers: noCache});

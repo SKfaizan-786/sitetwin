@@ -1,5 +1,7 @@
 "use client";
 
+import { SelectField } from "./ui/select-field";
+
 import { Activity, Building2, Camera, ClipboardList, MapPinned, ShieldCheck } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -10,14 +12,16 @@ import { FacilitySetup } from "./facility-setup";
 import { Twin } from "./twin";
 import { TechnicianOrders } from "./orders";
 
-export function Workspace({initialRole, available, facilitySlug, facilityName = "Demo Building", signedIn = false, userName, initialSetup = false}: {
-  initialRole: Role; userName?: string; initialSetup?: boolean; available: Role[]; facilitySlug?:string; facilityName?: string; signedIn?: boolean;
+export function Workspace({initialRole, available, trades=[], initialTrade, accountTrade, facilitySlug, facilityName = "Demo Building", signedIn = false, userName, initialSetup = false}: {
+  initialRole: Role; trades?:string[]; initialTrade?:string; accountTrade?:string; userName?: string; initialSetup?: boolean; available: Role[]; facilitySlug?:string; facilityName?: string; signedIn?: boolean;
 }) {
   const [role, setRole] = useState(initialRole);
+  const [trade,setTrade]=useState(initialTrade);
   const router = useRouter();
   const [view, setView] = useState<"twin"|"intake"|"setup">(initialSetup ? "setup" : "twin");
+  const [target,setTarget]=useState<{incident:string;zone:string} | null>(null);
   function navigate(next: typeof view) {
-    setView(next);
+    setTarget(null); setView(next);
     window.history.replaceState(null, "", next === "setup" ? "/setup" : "/workspace");
   }
   const [error, setError] = useState("");
@@ -27,14 +31,15 @@ export function Workspace({initialRole, available, facilitySlug, facilityName = 
       void navigator.serviceWorker.register("/sw.js").catch(() => undefined);
     }
   }, []);
-  async function switchRole(next: Role) {
+  async function switchRole(choice: string) {
+    const [next,nextTrade]=choice.split(":");
     setSwitching(true); setError("");
     try {
       const reply = await fetch("/api/session", {
-        method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({role: next}),
+        method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({role: next,trade:nextTrade}),
       });
       if (!reply.ok) throw new Error("Could not switch demo role.");
-      setRole(next); navigate("twin");
+      setTrade(nextTrade); setRole(next as Role); navigate("twin");
     } catch (err) { setError(err instanceof Error ? err.message : "Role unavailable."); }
     finally { setSwitching(false); }
   }
@@ -65,27 +70,28 @@ export function Workspace({initialRole, available, facilitySlug, facilityName = 
         {role === "technician" && <span aria-current="page"><ClipboardList size={18}/>My Assigned Jobs</span>}
       </nav>
       {available.length > 0 && <label className="role-switch"><ShieldCheck size={17}/> Demo role
-        <select disabled={switching} value={role ?? ""} onChange={(e) => void switchRole(e.target.value as Role)}>
+        <SelectField label="Demo role" disabled={switching} value={role==="technician" && trade ? role+":"+trade : role} onValueChange={(value) => void switchRole(value as Role)}>
           {!role && <option value="" disabled>Choose a role</option>}
-          {available.map((item) => <option key={item} value={item}>{roleLabels[item]}</option>)}
-        </select>
+          {available.filter(item=>item!=="technician" || !trades.length || (role==="technician" && !trade)).map((item) => <option key={item} value={item}>{roleLabels[item]}</option>)}
+          {trades.map(t=><option key={t} value={"technician:"+t}>Technician · {t}</option>)}
+        </SelectField>
       </label>}
-      {role && <Button variant="outline" onClick={() => void signOut()} disabled={switching}>Sign out</Button>}
+      {role && <Button className="sign-out" variant="ghost" onClick={() => void signOut()} disabled={switching}>Sign out</Button>}
     </aside>
     <main>
       <header className="page-header"><div>
-        {role && <div className="breadcrumb">{facilityName} <span>/</span> {twin ? "Operations" : role === "technician" ? "Maintenance" : "Field intake"}</div>}
+        {role && <div className="breadcrumb">{facilityName} <span>/</span> {view === "setup" ? "Facility Setup" : twin ? "Digital Twin" : intake ? "Report Incident" : "My Assigned Jobs"}</div>}
         <h1>{view === "setup" ? "Facility Setup" : twin ? "Digital Twin" : intake ? "Report an Incident" : role === "technician" ? "My Assigned Jobs" : "SiteTwin Workspace"}</h1>
         <p>{view === "setup" ? "Configure your locations and shared maintenance team." : twin ? "Monitor facility conditions and act on live incidents." : intake ? "Capture evidence and tag the location to begin triage." :
-          role === "technician" ? "Review and acknowledge work assigned to your technician account." : "Sign in to access your facility."}</p>
+          role === "technician" ? (signedIn ? [userName,accountTrade?.replaceAll("_"," ")].filter(Boolean).join(" · ") : trade ? "Demo "+trade+" Technician · "+trade : "Review your assigned jobs.") : "Sign in to access your facility."}</p>
       </div>
       {twin && <Button variant="outline" onClick={() => navigate("intake")}><Camera size={17}/>Report incident</Button>}
       </header>
       {error && <p role="alert" className="error">{error}</p>}
-      {twin && <Twin onSetup={()=>navigate("setup")} facilityName={facilityName} demo={!signedIn}/>}
+      {twin && <Twin target={target} onSetup={()=>navigate("setup")} facilityName={facilityName} demo={!signedIn}/>}
       {view==="setup" && role==="manager" && signedIn && <FacilitySetup slug={facilitySlug} onTwin={()=>navigate("twin")}/>}
-      {intake && <Intake key={role} demo={!signedIn}/>}
-      {role === "technician" && <TechnicianOrders/>}
+      {intake && <Intake onViewTwin={role==="manager" ? (incident,zone)=>{navigate("twin");setTarget({incident,zone});} : undefined} key={role} demo={!signedIn}/>}
+      {role === "technician" && <TechnicianOrders specialty={signedIn ? accountTrade : trade} key={trade}/>}
     </main>
   </div>;
 }

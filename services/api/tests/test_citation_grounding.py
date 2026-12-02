@@ -27,7 +27,15 @@ def hit(
     )
 
 
-def evaluate(ids, hits, *, parts=(), priority="P2", observations=("fitting_leak",)):
+def evaluate(
+    ids,
+    hits,
+    *,
+    parts=(),
+    priority="P2",
+    observations=("fitting_leak",),
+    domain="plumbing",
+):
     evidence = Evidence(
         zone=ZoneTag(building_code="demo", floor_code="T", zone_code="water-tank"),
         acoustic_profile=None,
@@ -38,7 +46,7 @@ def evaluate(ids, hits, *, parts=(), priority="P2", observations=("fitting_leak"
     )
     proposal = Assessment(
         photo="usable",
-        domain="plumbing",
+        domain=domain,
         priority=priority,
         confidence=0.95,
         observations=list(observations),
@@ -142,3 +150,25 @@ def test_critical_observation_keeps_strict_section_matching():
     assert summary.reason == "ungrounded_citation"
     assert approval is not None and not approval.dispatch_ready
     assert approval.sop_chunk_ids == []
+
+
+@pytest.mark.parametrize("rule", ["P2", "P1"])
+def test_noncritical_civil_p1_requires_grounded_p2_rule(rule):
+    handrail = hit("SOP-CIVIL-02", "loose-handrail", domain="civil_safety", rule=rule)
+    summary, approval = evaluate(
+        ["SOP-CIVIL-02"],
+        [handrail],
+        domain="civil_safety",
+        priority="P1",
+        observations=("loose_handrail", "wall_damage"),
+    )
+    if rule == "P1":
+        assert approval is None
+        assert summary.reason == "ungrounded_citation"
+        return
+    assert summary.reason == "supported_fault"
+    assert summary.confidence == 0.95
+    assert [citation.citation_id for citation in summary.citations] == ["SOP-CIVIL-02"]
+    assert approval is not None and approval.dispatch_ready
+    assert approval.priority == "P2"
+    assert approval.sop_chunk_ids == [handrail.chunk_id]

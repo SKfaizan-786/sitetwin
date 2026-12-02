@@ -1,7 +1,10 @@
 "use client";
 
-import { Camera, LocateFixed, Mic, Send, UploadCloud, X } from "lucide-react";
+import { SelectField } from "./ui/select-field";
+
+import { ArrowRight, Camera, LocateFixed, Mic, Send, UploadCloud, X } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { AcousticSignature } from "./orders";
 import { Button } from "./ui/button";
 import { acousticFeatures, captureAudio, captureGps, type AcousticCapture } from "@/lib/audio";
 import { api, confirmZone, submitReport } from "@/lib/api";
@@ -35,7 +38,7 @@ export function reportData(tag: ZoneTag, incident: string, options: {
   return data;
 }
 
-export function Intake({demo = true}: {demo?: boolean}) {
+export function Intake({demo = true,onViewTwin}: {demo?: boolean;onViewTwin?:(incident:string,zone:string)=>void}) {
   const [photo, setPhoto] = useState<File | null>(null);
   const [preview, setPreview] = useState("");
   const [tenantZones, setTenantZones] = useState<ReportLocation[]>([]);
@@ -48,7 +51,7 @@ export function Intake({demo = true}: {demo?: boolean}) {
   const [audio, setAudio] = useState<AcousticCapture | null>(null);
   const [audioMessage, setAudioMessage] = useState("");
   const [wave, setWave] = useState<number[]>([]);
-  const [level, setLevel] = useState(0);
+  const [remaining, setRemaining] = useState(3);
   const [recording, setRecording] = useState(false);
   const [locating, setLocating] = useState(false);
   const [loadingSample, setLoadingSample] = useState(false);
@@ -109,6 +112,16 @@ export function Intake({demo = true}: {demo?: boolean}) {
     return () => { controller.abort(); clearTimeout(timer); };
   }, [watch]);
 
+  const sampleAudio = useRef(false);
+  function clearSampleAudio() {
+    if (!sampleAudio.current) return;
+    sampleAudio.current = false;
+    setAudio(null);
+    setAudioMessage("");
+    setWave([]);
+    setRemaining(3);
+  }
+
   function changePhoto(file?: File) {
     if (!file) return;
     if (camera.current) camera.current.value = "";
@@ -122,6 +135,7 @@ export function Intake({demo = true}: {demo?: boolean}) {
       return;
     }
     request.current = null;
+    clearSampleAudio();
     setPhoto(file);
     setError("");
   }
@@ -129,10 +143,11 @@ export function Intake({demo = true}: {demo?: boolean}) {
   async function microphone() {
     if (recording) return;
     request.current = null;
-    setRecording(true); setAudio(null); setAudioMessage("Recording for 3 seconds…");
+    sampleAudio.current = false;
+    setWave([]); setRemaining(3); setRecording(true); setAudio(null); setAudioMessage("");
     const controller = new AbortController();
     capture.current = controller;
-    const sample = await captureAudio((points, volume) => { setWave(points); setLevel(volume); }, controller.signal);
+    const sample = await captureAudio((points, seconds) => { setWave(points); setRemaining(seconds); }, controller.signal);
     if (controller.signal.aborted) return;
     setRecording(false);
     setAudio(sample);
@@ -161,13 +176,16 @@ export function Intake({demo = true}: {demo?: boolean}) {
       const tone = Float32Array.from({length: rate * 3}, (_, i) =>
         .14 * Math.sin(2 * Math.PI * sample.frequency * i / rate));
       setAudio(acousticFeatures(tone, rate));
+      sampleAudio.current = true;
       setAudioMessage("Synthetic acoustic profile loaded");
       setGps(null);
       setGpsMessage("");
       setWave([]);
       setDanger("");
-      setFloor(zoneSeeds[sample.zoneIndex].floor_code);
-      setZoneId(zoneSeeds[sample.zoneIndex].id);
+      const target = demo ? zoneSeeds[sample.zoneIndex] : zone ?? tenantZones[0];
+      setBuilding(target.building_code);
+      setFloor(target.floor_code);
+      setZoneId(target.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : "The sample case could not be loaded.");
     } finally { setLoadingSample(false); }
@@ -189,7 +207,7 @@ export function Intake({demo = true}: {demo?: boolean}) {
       setResult(accepted);
       setRetake(false);
     } catch (err) {
-      setWatch(null);
+      setWatch(null); setProgress(null);
       setError(err instanceof Error ? err.message : "Could not submit the report.");
     } finally { setBusy(false); sending.current = false; }
   }
@@ -205,21 +223,25 @@ export function Intake({demo = true}: {demo?: boolean}) {
   function newCapture(isRetake: boolean) {
     request.current = null;
     setWatch(null); setProgress(null);
+    clearSampleAudio();
     setPhoto(null); setPreview(""); setError(""); setRetake(isRetake);
-    if (!isRetake) { setResult(null); setGps(null); setGpsMessage(""); setAudio(null); setAudioMessage(""); setWave([]); setLevel(0); setDanger(""); setFloor(""); setZoneId(""); }
+    if (!isRetake) { setResult(null); setGps(null); setGpsMessage(""); setAudio(null); setAudioMessage(""); setWave([]); setRemaining(3); setDanger(""); setFloor(""); setZoneId(""); }
   }
+
+  if (busy && (!result || retake)) return <TriageStepper progress={progress}/>;
 
   if (result && !retake) return <section className="panel intake-form">
     <h2>Report received</h2>
-    <p className="muted">Incident <span className="mono">{result.incident_id}</span></p>
+    <p className="muted">Incident <span className="mono">{"WO-"+result.incident_id.slice(0,8).toUpperCase()}</span></p>
     <p>{result.priority && <strong>{result.priority} · </strong>}{result.status.replaceAll("_", " ")}{result.reason ? " · " + result.reason.replaceAll("_", " ") : ""}</p>
-    {(progress || result.status === "reported") && <TriageStepper progress={progress}/>}
+    <TriageStepper progress={progress} needsReview={result.status==="needs_review"} issued={result.branch==="work_order" && result.status==="assigned"}/>
     {error && <p role="alert" className="error">{error}</p>}
     <div className="button-row">
       {result.zone_confirmation_required && result.reason === "zone_confirmation_required" &&
         <Button disabled={busy} onClick={confirm}>Confirm zone</Button>}
       {result.status === "needs_retake" && <Button onClick={() => newCapture(true)}>Retake photo</Button>}
       {result.status === "reported" && <form onSubmit={send}><Button type="submit" disabled={busy}>Refresh report status</Button></form>}
+      {onViewTwin && <Button disabled={busy} onClick={()=>onViewTwin(result.incident_id,zoneId)}>View on Digital Twin <ArrowRight size={16}/></Button>}
       <Button variant="outline" disabled={busy} onClick={() => newCapture(false)}>Start new report</Button>
     </div>
   </section>;
@@ -233,7 +255,7 @@ export function Intake({demo = true}: {demo?: boolean}) {
         {photo ? <>
           {/* eslint-disable-next-line @next/next/no-img-element -- temporary local blob */}
           {preview && <img src={preview} alt="Selected evidence" />}
-          <Button variant="outline" onClick={() => {setPhoto(null); setPreview(""); request.current = null;}}><X size={15} />Remove photo</Button>
+          <Button variant="outline" onClick={() => {clearSampleAudio(); setPhoto(null); setPreview(""); request.current = null;}}><X size={15} />Remove photo</Button>
         </> : <>
           <UploadCloud size={34} /><strong>Add a photo</strong><small>JPEG, PNG, or WebP · up to 5 MiB</small>
           <div className="button-row"><Button onClick={() => camera.current?.click()}><Camera size={17} />Take photo</Button>
@@ -244,50 +266,57 @@ export function Intake({demo = true}: {demo?: boolean}) {
         <input type="file" accept="image/jpeg,image/png,image/webp" ref={upload}
           hidden aria-label="Upload evidence file" onChange={(e) => changePhoto(e.target.files?.[0])}/>
       </div>
-      {demo && !retake && <div className="samples">
-        <h3>Load a sample field case</h3>
+      {!retake && <details className="samples">
+        <summary>Test with sample sensor data</summary>
+        {!zones.length && <p>Configure a zone before loading a sample.</p>}
         <div className="button-row">{samples.map((sample) => <Button key={sample.slug} variant="outline"
-          disabled={recording || locating} onClick={() => loadSample(sample)}>{sample.name}</Button>)}</div>
-      </div>}
+          disabled={!zones.length || recording || locating} onClick={() => loadSample(sample)}>{sample.name}</Button>)}</div>
+      </details>}
       <div className="sensor">
-        <div className="row"><h3><Mic size={17}/> Acoustic capture</h3><Button variant="outline" disabled={recording} onClick={microphone}>{recording ? "Recording…" : "Record 3 seconds"}</Button></div>
-        <div className="waveform" aria-hidden="true">
-          {Array.from({length: 42}, (_, index) => <i key={index} style={{height: Math.max(9, Math.min(100, Math.abs(wave[index] ?? 0) * 300)) + "%"}} />)}
+        <div className="row"><h3><Mic size={17}/> Acoustic capture</h3><Button variant={audio ? "ghost" : "outline"} className={recording ? "sensor-recording" : undefined} disabled={recording} onClick={microphone}>
+          {recording ? <><i aria-hidden="true"/>{wave.length ? "Recording "+remaining.toFixed(1)+"s…" : "Opening mic…"}</> : audio ? "Re-record" : "Record 3 seconds"}
+        </Button></div>
+        <div className="sensor-screen" data-state={recording ? "recording" : audio ? "captured" : "idle"}>
+          {Array.from({length:32},(_,index)=>{
+            const strength=recording ? wave[index] ?? 0 : audio?.displayBars[index] ?? (.12+.64*Math.sin(Math.PI*index/31)**2);
+            return <i key={index} aria-hidden="true" data-peak={recording && strength>.85} style={{height:Math.max(6,strength*100)+"%"}}/>;
+          })}
+          {!recording && !audio && <span className="sensor-ready">Ready · 3.0s ambient sample</span>}
         </div>
-        {recording && <progress aria-label="Microphone input level" value={level} max={1}/>}
+        {audio && <span className="sensor-telemetry">Peak: {audio.peakDb.toFixed(1)} dBFS · {audio.profile.pattern==="quiet" ? "Quiet" :
+          ["Low","Mid","High"][audio.bands.indexOf(Math.max(...audio.bands))]+"-Band "+(audio.profile.pattern==="steady" ? "Hum" : audio.pattern)}</span>}
         {recording && <Button variant="ghost" onClick={() => {
           capture.current?.abort(); setRecording(false); setAudioMessage("Microphone skipped.");
         }}>Skip microphone</Button>}
-        <small role="status">{audioMessage || "Optional · records acoustic features only"}</small>
-        {audio && <div className="sensor-result">Peak {audio.peakDb.toFixed(1)} dBFS · RMS {audio.profile.rms_dbfs.toFixed(1)} dBFS · {audio.pattern}
-          <br/>Low / mid / high energy {audio.bands.map((v) => Math.round(v * 100) + "%").join(" / ")}</div>}
+        <small role="status" className="text-xs text-stone-500">{audioMessage || "Optional · Extracts dB & frequency features only (no raw audio stored)"}</small>
+        {audio && <AcousticSignature profile={audio.profile}/>}
       </div>
     </fieldset>
     <fieldset disabled={busy || loadingSample} className="panel intake-form">
       <h2>Location</h2><p className="muted">Select the indoor location of the fault.</p>
-      <label>Building<select required value={building} disabled={retake} onChange={(e) => {
-        setBuilding(e.target.value); setFloor(""); setZoneId(""); request.current = null;
+      <label>Building<SelectField label="Building" required value={building} disabled={retake} onValueChange={(value) => {
+        setBuilding(value); setFloor(""); setZoneId(""); request.current = null;
       }}>
         {!demo && <option value="">Select building or block</option>}
         {buildings.map((code) => <option key={code} value={code}>{demo ? "Demo Building" : code}</option>)}
-      </select></label>
-      <label>Floor<select required value={floor} disabled={retake || !building} onChange={(e) => {setFloor(e.target.value); setZoneId(""); request.current = null;}}>
+      </SelectField></label>
+      <label>Floor<SelectField label="Floor" required value={floor} disabled={retake || !building} onValueChange={(value) => {setFloor(value); setZoneId(""); request.current = null;}}>
         <option value="">Select floor</option>{floors.map((code) => <option key={code} value={code}>{demo ? floorLabels[code] : code}</option>)}
-      </select></label>
-      <label>Zone<select required value={zoneId} disabled={retake || !floor} onChange={(e) => {setZoneId(e.target.value); request.current = null;}}>
+      </SelectField></label>
+      <label>Zone<SelectField label="Zone" required value={zoneId} disabled={retake || !floor} onValueChange={(value) => {setZoneId(value); request.current = null;}}>
         <option value="">Select zone</option>{zones.filter((entry) => entry.building_code === building && entry.floor_code === floor).map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
-      </select></label>
+      </SelectField></label>
       {demo && <><Button variant="outline" disabled={locating} onClick={location}><LocateFixed size={16}/>{locating ? "Locating…" : "Use device location"}</Button>
       {locating && <Button variant="ghost" onClick={() => {
         gpsAttempt.current++; setLocating(false); setGps(null); setGpsMessage("Location skipped. Use the indoor tag.");
       }}>Skip location</Button>}
       <small role="status">{gpsMessage || "Optional · corroborates the indoor tag"}</small></>}
-      <label>Immediate hazard<select value={danger} onChange={(e) => {setDanger(e.target.value as Danger | ""); request.current = null;}}>
+      <label>Immediate hazard<SelectField label="Immediate hazard" value={danger} onValueChange={(value) => {setDanger(value as Danger | ""); request.current = null;}}>
         <option value="">None observed</option><option value="smoke_at_motor">Smoke at motor</option>
         <option value="smoke_at_air_handler">Smoke at air handler</option>
         <option value="flooding_near_electrical">Flooding near electrical equipment</option>
         <option value="falling_material">Falling material</option>
-      </select></label>
+      </SelectField></label>
       {error && <p role="alert" className="error">{error}</p>}
       <Button type="submit" disabled={busy || recording || locating}><Send size={17}/>{busy ? "Submitting…" : "Submit report"}</Button>
     </fieldset>

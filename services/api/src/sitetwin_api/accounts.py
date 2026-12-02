@@ -96,6 +96,7 @@ class FacilityView(BaseModel):
 
 
 class Profile(BaseModel):
+    trade: str | None = None
     id: UUID | None
     subject: str
     name: str | None
@@ -314,8 +315,13 @@ def account_routes(repo: Repository, settings: Settings) -> APIRouter:
             )
             if principal.user_id and user is None:
                 raise HTTPException(401, "Authentication required")
+            profile = Profile.from_records(principal, facility, user)
+            if profile.technician_id:
+                technician = await session.get(Technician, profile.technician_id)
+                if technician and technician.facility_id == facility.id:
+                    profile.trade = technician.trade
         response.headers["Cache-Control"] = "no-store"
-        return Profile.from_records(principal, facility, user)
+        return profile
 
     @router.get("/facility", tags=["Facility"])
     async def facility(principal: Authenticated) -> FacilityView:

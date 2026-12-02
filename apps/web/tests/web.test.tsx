@@ -1,3 +1,4 @@
+import { choose } from "./select-helper";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Workspace } from "@/components/workspace";
@@ -65,10 +66,11 @@ it("loads a joined resident's building, floor and zone from the reporter endpoin
   expect(allowed("resident", "GET", path)).toBe(true);
   request.mockResolvedValueOnce(Response.json([{id:zone.id, building_code:"Tower-A", floor_code:"2", zone_code:"pump", label:"East pump"}]));
   render(<Workspace initialRole="resident" available={[]} signedIn facilityName="East"/>);
-  await screen.findByRole("option", {name:"Tower-A"});
-  fireEvent.change(screen.getByLabelText("Building"), {target:{value:"Tower-A"}});
-  fireEvent.change(screen.getByLabelText("Floor"), {target:{value:"2"}});
-  expect(within(screen.getByLabelText("Zone")).getByRole("option", {name:"East pump"}).getAttribute("value")).toBe(zone.id);
+  fireEvent.keyDown(screen.getByRole("combobox",{name:"Building"}),{key:"Enter"});
+  fireEvent.click(await screen.findByRole("option",{name:"Tower-A"}));
+  choose("Floor","2");
+  choose("Zone","East pump");
+  expect(screen.getByRole("combobox",{name:"Zone"}).textContent).toContain("East pump");
   expect(request.mock.calls.map(([url])=>url)).toEqual(["/api/backend/"+path]);
 });
 
@@ -115,10 +117,11 @@ describe("phone evidence", () => {
     fireEvent.change(screen.getByLabelText("Upload evidence file"), {
       target: {files: [new File(["synthetic evidence"], "evidence.png", {type: "image/png"})]},
     });
-    fireEvent.change(screen.getByLabelText("Floor"), {target: {value: zone.floor_code}});
-    fireEvent.change(screen.getByLabelText("Zone", {exact: true}), {target: {value: zone.id}});
+    choose("Floor","Basement");
+    choose("Zone",zone.label);
     fireEvent.click(screen.getByRole("button", {name: "Submit report"}));
     await screen.findByText("Report received");
+    expect(screen.getAllByText("Awaiting manager review")).toHaveLength(2);
     const [url, init] = request.mock.calls[0];
     const body = init?.body as FormData;
     expect(url).toBe("/api/backend/reports");
@@ -131,6 +134,29 @@ describe("phone evidence", () => {
     expect(body.has("acoustic_profile")).toBe(false);
   });
 
+  it("loads a sample into the first configured tenant zone",async()=>{
+    request.mockResolvedValueOnce(Response.json([{...zone,id:"custom-zone",building_code:"North",floor_code:"F2"}]))
+      .mockResolvedValueOnce(new Response("sample"));
+    render(<Intake demo={false}/>);
+    fireEvent.click(screen.getByText("Test with sample sensor data"));
+    await waitFor(()=>expect((screen.getByRole("button",{name:"Electrical"}) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button",{name:"Electrical"}));
+    await screen.findByText("Synthetic acoustic profile loaded");
+    expect(screen.getByRole("combobox",{name:"Zone"}).textContent).toContain(zone.label);
+  });
+
+  it("returns the acoustic sensor to idle when its sample photo is removed", async () => {
+    request.mockResolvedValueOnce(new Response("fixture image"));
+    render(<Intake/>);
+    fireEvent.click(screen.getByText("Test with sample sensor data"));
+    fireEvent.click(screen.getByRole("button", {name:"Electrical"}));
+    await screen.findByText("Synthetic acoustic profile loaded");
+    fireEvent.click(screen.getByRole("button", {name:"Remove photo"}));
+    expect(screen.getByText(/Ready · 3.0s ambient sample/)).toBeTruthy();
+    expect(screen.queryByText("Acoustic Signature")).toBeNull();
+    expect(screen.queryByText("Synthetic acoustic profile loaded")).toBeNull();
+  });
+
   it("loads a sample image and submits its exact backend acoustic profile", async () => {
     request.mockResolvedValueOnce(new Response("fixture image", {headers: {"Content-Type": "image/jpeg"}}))
       .mockResolvedValueOnce(Response.json({
@@ -138,6 +164,7 @@ describe("phone evidence", () => {
         branch: "processing", zone_confirmation_required: false, evidence_revision: 0,
       }));
     render(<Intake/>);
+    fireEvent.click(screen.getByText("Test with sample sensor data"));
     fireEvent.click(screen.getByRole("button", {name: "Plumbing"}));
     await screen.findByText("Synthetic acoustic profile loaded");
     fireEvent.click(screen.getByRole("button", {name: "Submit report"}));
@@ -163,10 +190,12 @@ describe("phone evidence", () => {
       });
     });
     render(<Intake/>);
+    fireEvent.click(screen.getByText("Test with sample sensor data"));
     fireEvent.click(screen.getByRole("button", {name: "Plumbing"}));
     await screen.findByText("Synthetic acoustic profile loaded");
     fireEvent.click(screen.getByRole("button", {name: "Submit report"}));
-    expect(screen.getByText("Submitting site evidence")).toBeTruthy();
+    expect(screen.getByRole("heading",{name:"Triage progress"})).toBeTruthy();
+    expect(screen.queryByRole("button",{name:"Submit report"})).toBeNull();
     const step = await screen.findByText("Executing MCP work-order tools");
     await waitFor(() => expect(within(step.closest("li")!).getByText("In progress")).toBeTruthy());
     expect(screen.queryByText("Report received")).toBeNull();
@@ -309,7 +338,7 @@ describe("manager and technician actions", () => {
     expect(screen.getByRole("button", {name: "Rerun Review"})).toBeTruthy();
     expect(screen.queryByRole("button", {name: "Dismiss Review"})).toBeNull();
     fireEvent.click(screen.getByRole("button", {name: "Resolve"}));
-    fireEvent.click(screen.getByRole("button", {name: "Confirm resolution"}));
+    fireEvent.click(screen.getByRole("button", {name: "Confirm Resolution"}));
     await screen.findByText("Incident closed.");
     expect(JSON.parse(String(request.mock.calls[0][1]?.body)).action).toBe("resolve");
   });
