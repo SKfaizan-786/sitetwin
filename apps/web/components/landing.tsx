@@ -1,16 +1,16 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
-import { ArrowRight, AudioLines, BookOpenCheck, Building2, Layers3 } from "lucide-react";
-import { useRouter } from "next/navigation";
+import { useState, type KeyboardEvent } from "react";
+import { ArrowRight, AudioLines, BookOpenCheck, Building2, ClipboardList, Droplets, Fan, Layers3, ScanLine, Smartphone, Wrench, Zap } from "lucide-react";
 import type { Role } from "@/lib/contracts";
+import { BadgeIcon, useDemoEntry, Wordmark } from "./public-controls";
 
-function BuildingDrawing() {
+function BuildingDrawing({incident}: {incident: boolean}) {
   return <svg viewBox="0 0 560 400" className="building-drawing" role="img" aria-label="Exploded architectural drawing of three connected facility floors">
     <defs><pattern id="draft-grid" width="18" height="18" patternUnits="userSpaceOnUse"><path d="M18 0H0V18" fill="none" stroke="#41645a" strokeWidth=".45"/></pattern></defs>
     <rect width="560" height="400" fill="url(#draft-grid)"/>
-    <g stroke="#83ad97" strokeDasharray="3 6"><path d="M70 187v120m205-206v120m175-49v120m-205-36v120"/></g>
+    <g className="floating-floors"><g stroke="#83ad97" strokeDasharray="3 6"><path d="M70 187v120m205-206v120m175-49v120m-205-36v120"/></g>
     {[120,60,0].map((dy,i) => <g key={dy} transform={"translate(0 "+dy+")"}>
       <path d="M70 175l205-86 175 70-205 89z" fill={i===2?"#e0eccf":"#91ac95"} stroke="#d3e5c6"/>
       <path d="M70 175l175 73 205-89v8l-205 89-175-73z" fill="#527463" stroke="#b2c9a8"/>
@@ -19,45 +19,82 @@ function BuildingDrawing() {
         <path d="M0 68h16V0m116 108h52v47h-52z" strokeWidth="1"/>
       </g>
     </g>)}
-    <g stroke="#e4ab64"><circle cx="303" cy="166" r="14" fill="none"/><circle cx="303" cy="166" r="5" fill="#ffce7f"/><path d="M316 158l46-43h109" fill="none"/></g>
-    <text x="363" y="106" fill="#f8dec0" fontSize="11">Electrical shaft</text>
+    <g stroke={incident ? "#ff9a67" : "#e4ab64"}>{incident && <circle className="shaft-ping" cx="303" cy="166" r="16" fill="#b33440" fillOpacity=".4" strokeWidth="3"/>}<circle cx="303" cy="166" r="14" fill="none"/><circle cx="303" cy="166" r="5" fill="#ffce7f"/><path d="M316 158l46-43h109" fill="none"/></g>
+    <text x="363" y="106" fill="#f8dec0" fontSize="11">Electrical shaft</text></g>
     <text x="34" y="368" fill="#ceddcd" fontSize="12">DEMO BUILDING</text>
   </svg>;
 }
 
-export function Landing({demoRole}: {demoRole?: Role}) {
-  const router = useRouter();
-  const [busy,setBusy] = useState(false);
-  const [error,setError] = useState("");
-  async function enterDemo() {
-    setBusy(true); setError("");
-    try {
-      const reply = await fetch("/api/session", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({role:demoRole})});
-      if (!reply.ok) throw new Error();
-      router.push("/workspace"); router.refresh();
-    } catch { setError("The demo could not open. Please try again."); setBusy(false); }
+
+const personas = [
+  {name: "Residents & Guards", icon: Smartphone, title: "Report a fault from your phone", body: "Capture a photo or sound sample, pick the nearest zone, and submit the incident to your facility team."},
+  {name: "Facility Managers", icon: Building2, title: "Coordinate the response across floors", body: "Report incidents, review evidence, configure blocks and teams, and track SLAs across floors."},
+  {name: "Technicians", icon: Wrench, title: "Take an assigned repair into the field", body: "Open the work order, check the cited SOP and zone, and acknowledge the job."},
+];
+
+function PersonaPreview() {
+  const [active, setActive] = useState(0);
+  const persona = personas[active];
+  function navigate(event: KeyboardEvent<HTMLButtonElement>) {
+    const next = {ArrowRight: (active + 1) % 3, ArrowLeft: (active + 2) % 3, Home: 0, End: 2}[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    setActive(next);
+    document.getElementById("persona-" + next)?.focus();
   }
+  return <div className="persona-preview">
+    <div role="tablist" aria-label="Facility roles">{personas.map(({name}, i) =>
+      <button key={name} id={"persona-" + i} role="tab" aria-selected={active === i} aria-controls="persona-panel"
+        tabIndex={active === i ? 0 : -1} onClick={() => setActive(i)} onKeyDown={navigate}>{name}</button>)}</div>
+    <article role="tabpanel" id="persona-panel" aria-labelledby={"persona-" + active} tabIndex={0}>
+      <BadgeIcon icon={persona.icon}/><div><h3>{persona.title}</h3><p>{persona.body}</p></div>
+    </article>
+  </div>;
+}
+
+const workflow = [
+  {icon: AudioLines, title: "Capture in the field", body: "Capture the fault, acoustic readings, and indoor location with a phone."},
+  {icon: BookOpenCheck, title: "Ground the diagnosis", body: "AI retrieves the relevant SOP section and flags uncertain evidence for review."},
+  {icon: Layers3, title: "Dispatch and track", body: "MCP assigns eligible technicians. The live twin shows each incident, priority, and SLA deadline."},
+];
+const domains = [
+  {icon: Zap, name: "Electrical & Motor"}, {icon: Droplets, name: "Plumbing & Water"},
+  {icon: Fan, name: "HVAC & AC"}, {icon: Building2, name: "Civil & Safety"},
+];
+const repo = "https://github.com/SKfaizan-786/sitetwin";
+
+export function Landing({demoRole}: {demoRole?: Role}) {
+  const demo = useDemoEntry(demoRole);
+  const [incident, setIncident] = useState(false);
   return <main className="public-shell">
-    <header className="public-nav"><span className="wordmark"><Building2/> SiteTwin</span><Link href="/login">Sign In <ArrowRight size={16}/></Link></header>
+    <header className="public-nav"><Wordmark/>
+      <nav aria-label="Page sections"><a href="#how-it-works">How It Works</a><a href="#domains">Domains</a><a href="#judge-quickstart">Judge Quickstart</a></nav>
+      <div className="nav-actions"><Link className="button button-ghost" href="/login">Sign In</Link>
+        <button className="button button-primary" {...demo.buttonProps}>Launch Live Demo</button></div>
+    </header>
+    {demo.message && <aside className="demo-notice" role="status">{demo.message}</aside>}
     <section className="landing-hero"><div><h1>From field report to <em>assigned repair.</em></h1>
       <p>Turn a photo and a few seconds of sound into a work order grounded in your facility’s SOPs. Follow the response across every floor.</p>
-      <div className="button-row"><button className="button button-primary" disabled={busy || !demoRole} onClick={enterDemo}>Try Live Demo Complex <ArrowRight size={16}/></button>
-        <Link className="button button-outline" href="/register">Create Your Facility Account</Link></div>
-      {!demoRole && <small>Demo access is unavailable on this deployment.</small>}{error && <p role="alert">{error}</p>}</div>
-      <figure className="drawing-panel"><BuildingDrawing/><figcaption><Layers3 size={16}/> Facility digital twin <span>Section view</span></figcaption></figure>
+      <div className="button-row"><button className="button button-primary" {...demo.buttonProps}>Try Live Demo Complex <ArrowRight size={16} strokeWidth={1.5}/></button>
+        <Link className="button button-outline" href="/register">Create Your Facility Account</Link></div></div>
+      <figure className="drawing-panel"><figcaption><BadgeIcon icon={Layers3}/> Facility digital twin <small>Section view</small></figcaption>
+        <BuildingDrawing incident={incident}/>
+        <div className="simulation"><button type="button" aria-pressed={incident} onClick={() => setIncident(!incident)}>
+          <span className="switch-track" aria-hidden="true"/>Simulate Incident</button>
+          <span className="simulation-status" role="status">{incident && <span className="incident-toast">WO-1042 · P1 Arcing · SOP-ELEC-01 · Dispatched</span>}</span>
+        </div></figure>
     </section>
-    <section className="workflow" aria-label="How SiteTwin works">{[
-      {Icon:AudioLines,title:"Capture in the field",body:"A phone becomes a facility sensor. Capture the fault, acoustic readings, and its indoor location."},
-      {Icon:BookOpenCheck,title:"Ground the diagnosis",body:"AI retrieves the relevant SOP section and flags uncertain evidence for human review."},
-      {Icon:Layers3,title:"Dispatch and track",body:"MCP assigns eligible technicians. The live 2D twin shows each incident, priority, and SLA deadline."}
-    ].map(({Icon,title,body})=><article key={title}><Icon/><h2>{title}</h2><p>{body}</p></article>)}</section>
-    <section className="facility-use"><h2>Four fault domains, one facility team</h2>
-      <ul className="domain-list">{["Electrical & Motor","Plumbing & Water","HVAC & AC","Civil & Safety"].map(domain =>
-        <li key={domain}>{domain}</li>)}</ul>
-      <dl><dt>Residents</dt><dd>Report a fault with a photo, sound sample, and location.</dd>
-        <dt>Facility Managers</dt><dd>Review evidence and track response times across blocks and floors.</dd>
-        <dt>Technicians</dt><dd>Open assigned jobs, check the cited SOP, and acknowledge the work.</dd></dl>
-      <footer><strong>Set up your facility</strong><Link href="/register">Create an account →</Link></footer>
-    </section>
+    <section id="how-it-works" className="workflow" aria-label="How SiteTwin works">{workflow.map(({icon,title,body}) =>
+      <article key={title}><BadgeIcon icon={icon}/><h2>{title}</h2><p>{body}</p></article>)}</section>
+    <section id="domains" className="facility-use"><div><h2>Four fault domains,<br/> one facility team</h2>
+      <ul className="domain-list">{domains.map(({name,icon}) => <li key={name}><BadgeIcon icon={icon}/>{name}</li>)}</ul></div>
+      <PersonaPreview/></section>
+    <section id="judge-quickstart" className="quickstart"><h2>30-second judge quickstart</h2>
+      <ol>{[{icon: Building2, title:"Open Live Demo Complex (No Login)"},{icon:ScanLine,title:"Scan or Pick a Sample Fault"},{icon:ClipboardList,title:"Inspect Live MCP & SOP Trace"}].map(({icon,title},i) =>
+        <li key={title}><BadgeIcon icon={icon}/><strong>{i+1}. {title}</strong></li>)}</ol></section>
+    <footer className="public-footer"><div><Wordmark/><p>From field report to assigned repair.</p></div>
+      <div><h3>Explore</h3><button {...demo.buttonProps}>Live Demo Complex</button><a href={repo}>GitHub Repo</a><a href={repo+"/blob/main/CODEX_EVIDENCE.md"}>CODEX_EVIDENCE.md</a></div>
+      <div><h3>Set up your facility</h3><Link className="button cream-cta" href="/register">Create an account <ArrowRight size={16} strokeWidth={1.5}/></Link></div>
+    </footer>
   </main>;
 }

@@ -1,6 +1,8 @@
 import {cleanup,fireEvent,render,screen,waitFor} from "@testing-library/react";
 import {afterEach,beforeEach,expect,it,vi} from "vitest";
 import {Landing} from "@/components/landing";
+import Register from "@/app/register/page";
+import Login from "@/app/login/page";
 import {AccountForm} from "@/components/account-form";
 import {FacilitySetup} from "@/components/facility-setup";
 import {CustomPlan} from "@/components/floor-plan";
@@ -10,8 +12,9 @@ import type {Incident} from "@/lib/contracts";
 
 const router=vi.hoisted(()=>({push:vi.fn(),replace:vi.fn(),refresh:vi.fn()}));
 vi.mock("next/navigation",()=>({useRouter:()=>router}));
+vi.mock("@/lib/session",()=>({preferredDemoRole:()=>"manager"}));
 const fetcher=vi.fn<typeof fetch>();
-beforeEach(()=>{fetcher.mockReset().mockImplementation(async()=>Response.json({}));vi.stubGlobal("fetch",fetcher);});
+beforeEach(()=>{vi.clearAllMocks();fetcher.mockReset().mockImplementation(async()=>Response.json({}));vi.stubGlobal("fetch",fetcher);});
 afterEach(()=>{cleanup();vi.unstubAllGlobals();});
 function enter(label:string,value:string) {fireEvent.change(screen.getByLabelText(label),{target:{value}});}
 
@@ -27,11 +30,14 @@ it("links both account routes and starts a manager demo in one click",async()=>{
 it("opens setup after registering the facility",async()=>{
   render(<AccountForm register/>);
   enter("Your name","Synthetic Manager");enter("Facility name","West Complex");
-  enter("Address label","West Campus");enter("Email","manager@example.com");
+  expect(document.querySelectorAll("input[required]")).toHaveLength(4);
+  expect(screen.getByText(/Add an address label/).closest("details")?.open).toBe(false);
+  const preview = screen.getByText(/^west-complex-[0-9a-f]{8}$/).textContent;
+  enter("Work email","manager@example.com");
   fireEvent.change(screen.getByLabelText(/Password/),{target:{value:"synthetic password"}});
   fireEvent.click(screen.getByRole("button",{name:"Create Your Facility Account"}));
   await waitFor(()=>expect(router.replace).toHaveBeenCalledWith("/setup"));
-  expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body)).facility_slug).toMatch(/^west-complex-[0-9a-f]{8}$/);
+  expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toMatchObject({facility_slug:preview,address_label:"West Complex"});
 });
 
 it("posts a starter zone and technician to the facility APIs",async()=>{
@@ -109,4 +115,55 @@ it("shows the join code and live team lists before the manual form",async()=>{
   expect(screen.getByText("resident@example.com")).toBeTruthy();
   expect(screen.getByText("west-towers")).toBeTruthy();
   expect(screen.queryByText("Create technician account")).toBeNull();
+});
+
+
+it("simulates and clears the electrical incident locally",()=>{
+  const {container} = render(<Landing demoRole="manager"/>);
+  const toggle = screen.getByRole("button",{name:"Simulate Incident"});
+  const toast = "WO-1042 · P1 Arcing · SOP-ELEC-01 · Dispatched";
+  for (const active of [true,false]) {
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-pressed")).toBe(String(active));
+    expect(Boolean(screen.queryByText(toast))).toBe(active);
+    expect(Boolean(container.querySelector(".shaft-ping"))).toBe(active);
+  }
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
+it("switches persona workflows by click and keyboard",()=>{
+  render(<Landing/>);
+  expect(screen.getByRole("tabpanel").textContent).toContain("Report a fault");
+  const manager = screen.getByRole("tab",{name:"Facility Managers"});
+  fireEvent.click(manager);
+  expect(screen.getByRole("tabpanel",{name:"Facility Managers"}).textContent).toContain("Report incidents, review evidence, configure blocks and teams, and track SLAs across floors.");
+  fireEvent.keyDown(manager,{key:"ArrowRight"});
+  expect(screen.getByRole("tabpanel",{name:"Technicians"}).textContent).toContain("acknowledge the job");
+});
+
+it("submits an edited join code and optional address",async()=>{
+  render(<AccountForm register/>);
+  enter("Your name","Sample Manager");enter("Facility name","Café North");
+  expect(screen.getByText(/^cafe-north-[0-9a-f]{8}$/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button",{name:"Edit"}));
+  enter("Facility join code","north-campus");
+  fireEvent.click(screen.getByText("Add an address label (optional)"));
+  enter("Address label","North gate");enter("Work email","north@example.com");enter("Password","synthetic password");
+  fireEvent.click(screen.getByRole("button",{name:"Create Your Facility Account"}));
+  await waitFor(()=>expect(router.replace).toHaveBeenCalledWith("/setup"));
+  expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toMatchObject({facility_slug:"north-campus",address_label:"North gate"});
+});
+
+it.each(["login","register"])("toggles password visibility and opens the demo from /%s",async route=>{
+  render(route === "register" ? Register() : await Login({searchParams:Promise.resolve({})}));
+  const password = screen.getByLabelText("Password") as HTMLInputElement;
+  enter("Password","synthetic password");
+  fireEvent.click(screen.getByRole("button",{name:"Show password"}));
+  expect(password.type).toBe("text");
+  fireEvent.click(screen.getByRole("button",{name:"Hide password"}));
+  expect(password.type).toBe("password");
+  expect(password.value).toBe("synthetic password");
+  fireEvent.click(screen.getByRole("button",{name:/Explore Demo Building Without Account/}));
+  await waitFor(()=>expect(router.push).toHaveBeenCalledWith("/workspace"));
+  expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toEqual({role:"manager"});
 });

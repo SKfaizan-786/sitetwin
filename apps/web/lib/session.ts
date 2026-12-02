@@ -20,6 +20,11 @@ export function availableRoles() {
   return secret() ? roles.filter((role) => Boolean(tokenFor(role))) : [];
 }
 
+export function preferredDemoRole(): Role | undefined {
+  const enabled = availableRoles();
+  return enabled.includes("manager") ? "manager" : enabled[0];
+}
+
 export function tokenFor(role: Role) {
   if (!secret()) return undefined;
   const explicit = process.env[tokenNames[role]]?.trim();
