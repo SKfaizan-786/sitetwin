@@ -65,6 +65,17 @@ it("stores the account bearer through the server session helper and returns only
   expect(await reply.json()).toEqual({role: "technician"});
 });
 
+it("registers a manager through FastAPI and keeps the session token server-side", async () => {
+  upstream.mockResolvedValueOnce(Response.json({access_token:"synthetic-registration",expires_in:3600,user:{role:"manager"}}));
+  const fields={name:"Manager",facility_name:"Tower",facility_slug:"tower",address_label:"West",email:"manager@example.com",password:"synthetic password"};
+  const request=new Request("http://web.test/api/session",{method:"POST",body:JSON.stringify({action:"register",...fields})});
+  const reply=await signIn(request);
+  expect(upstream.mock.calls[0][0]).toEqual(new URL("http://api.test/api/v1/auth/register"));
+  expect(JSON.parse(String(upstream.mock.calls[0][1]?.body))).toEqual(fields);
+  expect(setAccountSession).toHaveBeenCalledWith("synthetic-registration",3600,request);
+  expect(await reply.json()).toEqual({role:"manager"});
+});
+
 it("uses the account bearer for My Assigned Jobs", async () => {
   accountToken.mockResolvedValue("synthetic-session");
   const request = new Request("http://web.test/api/backend/work-orders");

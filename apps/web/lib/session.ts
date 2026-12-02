@@ -53,7 +53,11 @@ export async function currentRole(): Promise<Role | null> {
 
 export async function setRole(role: Role, request: Request) {
   const key = secret();
-  if (!key || !tokenFor(role)) return false;
+  if (!key || !tokenFor(role)) {
+    console.warn("Demo session unavailable:", process.env.WEB_DEMO_ENABLED !== "true" ? "WEB_DEMO_ENABLED is disabled" :
+      !key ? "WEB_DEMO_SESSION_SECRET must contain at least 32 characters" : "Missing or ambiguous demo token for " + role);
+    return false;
+  }
   const value = role + "." + (Math.floor(Date.now() / 1000) + SESSION_SECONDS);
   const jar = await cookies();
   jar.delete(ACCOUNT_COOKIE);
@@ -72,7 +76,7 @@ export async function accountToken() {
   return (await cookies()).get(ACCOUNT_COOKIE)?.value;
 }
 
-export async function currentAccount(): Promise<{role: Role; facility: {name: string}} | null> {
+export async function currentAccount(): Promise<{role: Role; name: string; facility: {name: string; slug:string}} | null> {
   const token = await accountToken();
   if (!token) return null;
   try {
@@ -83,7 +87,7 @@ export async function currentAccount(): Promise<{role: Role; facility: {name: st
     if (!response.ok) return null;
     const profile = await response.json();
     return roles.includes(profile?.role) && typeof profile?.facility?.name === "string"
-      ? {role: profile.role, facility: {name: profile.facility.name}} : null;
+      ? {role: profile.role, name: profile.name, facility: {name: profile.facility.name, slug: profile.facility.slug}} : null;
   } catch {
     return null;
   }
@@ -105,6 +109,10 @@ export async function clearSession() {
 }
 
 export function sameOrigin(request: Request) {
-  const expected = new URL(process.env.WEB_ORIGIN || request.url).origin;
+  const target = new URL(request.url);
+  // The custom Next server binds to 0.0.0.0. Host carries the browser-facing authority.
+  const host = request.headers.get("host");
+  if (host) target.host = host;
+  const expected = process.env.WEB_ORIGIN ? new URL(process.env.WEB_ORIGIN).origin : target.origin;
   return request.headers.get("origin") === expected;
 }

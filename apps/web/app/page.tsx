@@ -1,9 +1,10 @@
-import { Workspace } from "@/components/workspace";
+import { redirect } from "next/navigation";
+import { Landing } from "@/components/landing";
 import { availableRoles, currentAccount, currentRole } from "@/lib/session";
 
 export default async function Page() {
   const account = await currentAccount();
-  return <Workspace initialRole={account?.role ?? await currentRole()}
-    available={account ? [] : availableRoles()} facilityName={account?.facility.name}
-    signedIn={Boolean(account)}/>;
+  if (account || await currentRole()) redirect("/workspace");
+  const roles = availableRoles();
+  return <Landing demoRole={roles.includes("manager") ? "manager" : roles[0]}/>;
 }

@@ -12,7 +12,7 @@
 }
 
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--field); color: var(--ink); font-family: "Geist", "Segoe UI", sans-serif; line-height: 1.5; }
+body { margin: 0; background: var(--field); color: var(--ink); font-family: var(--font-jakarta), "Segoe UI", sans-serif; line-height: 1.5; }
 button { cursor: pointer; }
 button:disabled { opacity: .52; cursor: not-allowed; }
 button:focus-visible, select:focus-visible, a:focus-visible, summary:focus-visible { outline: 3px solid #6f9b49; outline-offset: 3px; }
@@ -24,7 +24,7 @@ small { font-size: .85rem; }
 a { color: #255d45; text-underline-offset: .2em; text-decoration: underline; }
 nav button { font-weight: 550; }
 .muted { color: var(--muted); }
-.mono { font-family: ui-monospace, monospace; font-size: .86rem; overflow-wrap: anywhere; }
+.mono { font-family: var(--font-mono), ui-monospace, monospace; font-size: .86rem; overflow-wrap: anywhere; }
 .error { color: #8b2d28; background: #fbe8e6; border: 1px solid #edc2bd; padding: .7rem .85rem; border-radius: .55rem; }
 .row { display: flex; align-items: center; justify-content: space-between; gap: .65rem; }
 .button-row { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem; }
@@ -149,7 +149,7 @@ progress { width: 100%; accent-color: #466b32; }
 .sla { display: inline-flex; align-items: center; gap: .3rem; color: #47634e; font-size: .85rem; font-variant-numeric: tabular-nums; }
 .sla-late { color: #912e29; font-weight: 700; }
 .incident-summary { flex-wrap: wrap; gap: .5rem; }
-.code-badge { display: inline-block; background: #edf3ee; color: #345748; border-radius: .35rem; padding: .2rem .42rem; font-family: var(--font-geist-mono), monospace; font-size: .8rem; font-weight: 650; overflow-wrap: anywhere; }
+.code-badge { display: inline-block; background: #edf3ee; color: #345748; border-radius: .35rem; padding: .2rem .42rem; font-family: var(--font-mono), monospace; font-size: .8rem; font-weight: 650; overflow-wrap: anywhere; }
 .incident-tabs { display: flex; gap: .5rem; border-bottom: 1px solid var(--edge); margin: .15rem 0 .25rem; }
 .incident-tabs button { padding: .58rem; border-bottom: 2px solid transparent; color: var(--muted); font-weight: 650; }
 .incident-tabs button[aria-selected=true] { border-color: #376847; color: #28563e; }

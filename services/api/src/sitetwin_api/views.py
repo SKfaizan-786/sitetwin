@@ -238,12 +238,15 @@ class TriageProgress(BaseModel):
     finished: bool
 
 
-class ZoneView(BaseModel):
+class LocationView(BaseModel):
     id: UUID
     building_code: str
     floor_code: str
     zone_code: str
     label: str
+
+
+class ZoneView(LocationView):
     svg_element_id: str
     view_state: ZoneState
     view_version: int
@@ -272,6 +275,18 @@ class TraceView(BaseModel):
 
 
 class ReadViews:
+    async def locations(self, facility_id: UUID) -> list[LocationView]:
+        query = (
+            select(
+                Zone.id, Zone.building_code, Zone.floor_code, Zone.zone_code, Zone.label
+            )
+            .where(Zone.facility_id == facility_id)
+            .order_by(Zone.building_code, Zone.floor_code, Zone.label, Zone.id)
+        )
+        async with self.repo.sessions() as session:
+            rows = await session.execute(query)
+            return [LocationView.model_validate(row) for row in rows.mappings()]
+
     def __init__(self, repo: Repository) -> None:
         self.repo = repo
 

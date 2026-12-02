@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Workspace } from "@/components/workspace";
 import { Intake } from "@/components/intake";
 import { OrderActions, OrderDetail } from "@/components/orders";
 import { FloorPlan } from "@/components/floor-plan";
@@ -8,6 +9,14 @@ import type { Trace, WorkOrder } from "@/lib/contracts";
 import { allowed } from "@/lib/proxy-policy";
 import { parseFrame, useTwin } from "@/lib/twin-store";
 import { zoneSeeds } from "@/lib/zones";
+
+vi.mock("@/lib/session", () => ({
+  currentAccount: async () => ({role:"manager"}),
+  accountToken: async () => "test-session",
+  backendUrl: (path:string) => "http://api.test/api/v1/" + path,
+}));
+
+vi.mock("next/navigation", async importOriginal => ({...await importOriginal<typeof import("next/navigation")>(), useRouter:()=>({})}));
 
 const request = vi.fn<typeof fetch>();
 const zone = zoneSeeds[0];
@@ -50,6 +59,18 @@ function denySensors() {
     getUserMedia: vi.fn().mockRejectedValue(new DOMException("Denied", "NotAllowedError")),
   }});
 }
+
+it("loads a joined resident's building, floor and zone from the reporter endpoint", async () => {
+  const path = "facility/locations";
+  expect(allowed("resident", "GET", path)).toBe(true);
+  request.mockResolvedValueOnce(Response.json([{id:zone.id, building_code:"Tower-A", floor_code:"2", zone_code:"pump", label:"East pump"}]));
+  render(<Workspace initialRole="resident" available={[]} signedIn facilityName="East"/>);
+  await screen.findByRole("option", {name:"Tower-A"});
+  fireEvent.change(screen.getByLabelText("Building"), {target:{value:"Tower-A"}});
+  fireEvent.change(screen.getByLabelText("Floor"), {target:{value:"2"}});
+  expect(within(screen.getByLabelText("Zone")).getByRole("option", {name:"East pump"}).getAttribute("value")).toBe(zone.id);
+  expect(request.mock.calls.map(([url])=>url)).toEqual(["/api/backend/"+path]);
+});
 
 describe("phone evidence", () => {
   it.each([44100, 48000])("extracts Hann FFT features from 440 Hz at %i Hz", (rate) => {
@@ -231,6 +252,22 @@ describe("manager and technician actions", () => {
     const citation = screen.getByText("SOP-ELEC-01 v1").closest("summary")!;
     fireEvent.click(citation);
     expect(screen.getByText(/## SOP-ELEC-01 — Motor/)).toBeTruthy();
+  });
+
+  it("confirms the matched facility zone from a shared held P1 job", async () => {
+    const {default: JobPage} = await import("@/app/jobs/[id]/page");
+    const held = {...order, issued_at:order.reported_at, status:"open", priority:"P1"};
+    request.mockImplementation(async url => {
+      if (String(url).endsWith("/twin/zones")) return Response.json({zones:[zoneSeeds[1], zone]});
+      return Response.json(held);
+    });
+    render(await JobPage({params:Promise.resolve({id:incidentId})}));
+    fireEvent.click(screen.getByRole("button", {name:"Confirm Zone"}));
+    await screen.findByText("Zone confirmation recorded.");
+    const call = request.mock.calls.find(([url]) => String(url).endsWith("/confirm-zone"));
+    expect(JSON.parse(String(call?.[1]?.body))).toEqual({
+      building_code:zone.building_code, floor_code:zone.floor_code, zone_code:zone.zone_code,
+    });
   });
 
   it("calls confirmation, rerun, and dismissal with the backend's exact payloads", async () => {

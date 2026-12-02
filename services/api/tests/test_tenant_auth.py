@@ -308,8 +308,12 @@ async def test_orders_and_sse_stay_in_the_authenticated_facility(live, photo):
     ).json()["zone_id"] == west_zone["id"]
 
 
-@pytest.mark.parametrize("acknowledged", [False, True])
-async def test_onboarding_recovers_prior_roster_miss(live, db, photo, acknowledged):
+@pytest.mark.parametrize(
+    ("acknowledged", "self_join"), [(False, False), (True, False), (False, True)]
+)
+async def test_onboarding_recovers_prior_roster_miss(
+    live, db, photo, acknowledged, self_join
+):
     client, model, sessions, _, settings = live
     manager, _ = await signup(client, "east")
     await add_zone(client, manager, "East pump motor")
@@ -348,7 +352,23 @@ async def test_onboarding_recovers_prior_roster_miss(live, db, photo, acknowledg
         lines = stream.aiter_lines()
         snapshot = await next_event(lines, "snapshot")
         assert snapshot["work_orders"][0]["technician_id"] is None
-        _, tech = await add_tech(client, manager, "east")
+        if self_join:
+            email = "joining-tech@example.com"
+            response = await client.post(
+                f"{AUTH}/join",
+                json={
+                    "role": "technician",
+                    "name": "Synthetic Technician",
+                    "trade": "electrical_motor",
+                    "email": email,
+                    "facility_slug": "east",
+                    "password": PASSWORD,
+                },
+            )
+            assert response.status_code == 201
+            tech = {"id": response.json()["user"]["technician_id"], "email": email}
+        else:
+            _, tech = await add_tech(client, manager, "east")
         changed = await next_event(
             lines,
             "work_order",
@@ -479,3 +499,69 @@ async def test_resend_notifications_follow_committed_assignment_and_escalation(
     assert outcomes == {"assignment": {mode: 1}, "sla_escalation": {mode: 2}}
     assert "@example.com" not in json.dumps(events)
     assert "private provider response" not in json.dumps(events)
+
+
+@pytest.mark.parametrize("role", ["resident", "guard", "technician"])
+async def test_join_facility(live, role):
+    client, *_ = live
+    manager, facility = await signup(client, "east")
+    body = {
+        "name": "Synthetic Member",
+        "email": "member@example.com",
+        "password": PASSWORD,
+        "role": role,
+        "facility_slug": "east",
+    }
+    if role == "technician":
+        body["trade"] = "plumbing"
+    response = await client.post(f"{AUTH}/join", json=body)
+    assert response.status_code == 201
+    _, profile = await login(client, body["email"])
+    assert profile["facility"]["id"] == facility["id"]
+    assert profile["role"] == role
+    roster = (await client.get(f"{FACILITY}/technicians", headers=manager)).json()
+    assert [row["id"] for row in roster] == (
+        [profile["technician_id"]] if role == "technician" else []
+    )
+    assert (
+        await client.post(f"{AUTH}/join", json=body | {"role": "manager"})
+    ).status_code == 422
+    other, _ = await signup(client, "west")
+    directory_path = f"{FACILITY}/members"
+    hidden = await client.get(directory_path, headers=other)
+    assert hidden.json() == {"technicians": [], "residents_and_guards": []}
+    directory = (await client.get(directory_path, headers=manager)).json()
+    members = directory["technicians"] + directory["residents_and_guards"]
+    assert [m["email"] for m in members] == [body["email"]]
+    assert "password_hash" not in members[0]
+    if role == "technician":
+        assert members[0]["active"] and members[0]["trade"] == "plumbing"
+    else:
+        assert members[0]["role"] == role and members[0]["created_at"]
+    token = bearer(response.json()["access_token"])
+    assert (await client.get(directory_path, headers=token)).status_code == 403
+
+
+@pytest.mark.parametrize("role", ["resident", "guard"])
+async def test_joined_reporter_sees_only_own_location_choices(live, role):
+    client, *_ = live
+    east, _ = await signup(client, "east")
+    west, _ = await signup(client, "west")
+    zone = await add_zone(client, east, "East pump")
+    await add_zone(client, west, "West pump")
+    joined = await client.post(
+        f"{AUTH}/join",
+        json={
+            "name": "Member",
+            "email": "member@example.com",
+            "password": PASSWORD,
+            "role": role,
+            "facility_slug": "east",
+        },
+    )
+    assert joined.status_code == 201
+    headers = bearer(joined.json()["access_token"])
+    locations = await client.get(f"{FACILITY}/locations", headers=headers)
+    assert locations.status_code == 200
+    assert locations.json() == [ZONE | {"id": zone["id"], "label": "East pump"}]
+    assert (await client.get(ZONES, headers=headers)).status_code == 403
