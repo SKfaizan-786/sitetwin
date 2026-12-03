@@ -5,7 +5,7 @@ import { Activity, Camera, CheckCircle2, Clock3, RefreshCw, Timer, Wrench } from
 import type { AcousticProfile, Incident, Priority, Role, WorkOrder, WorkOrderDetail, ZoneTag } from "@/lib/contracts";
 import { acknowledge, api, confirmZone, reviewIncident, simulateSlaBreach } from "@/lib/api";
 import { acousticPatternLabels } from "@/lib/audio";
-import { zoneSeeds } from "@/lib/zones";
+import { floorLabels, zoneSeeds } from "@/lib/zones";
 import { AgentTrace } from "./agent-trace";
 import { Button } from "./ui/button";
 
@@ -150,10 +150,14 @@ export function AcousticSignature({profile}: {profile: AcousticProfile | null | 
   </div>;
 }
 
-export function whatsAppLink(order: Pick<WorkOrder, "id"|"display_code"|"priority">, zone: ZoneTag | string, sopIds: string[], origin: string) {
+export function whatsAppLink(order: Pick<WorkOrder, "id"|"display_code"|"priority">, zone: (ZoneTag & {label?:string}) | undefined, issue: string, sopIds: string[], origin: string) {
   const job = new URL("/jobs/"+encodeURIComponent(order.id), origin);
-  const lines = [order.display_code, "Zone: "+(typeof zone==="string" ? zone : [zone.building_code,zone.floor_code,zone.zone_code].join(" / ")),
-    "Priority: "+(order.priority ?? "Pending"), "SOP: "+(sopIds.join(", ") || "Awaiting grounding"), job.href];
+  const location = zone ? (zone.label || readable(zone.zone_code))+" ("+
+    (floorLabels[zone.floor_code] ?? readable(zone.floor_code))+" · "+
+    (zone.building_code==="demo" ? "Demo Building" : readable(zone.building_code))+")" : "Location unavailable";
+  const priority = order.priority ? priorityLabels[order.priority].split(" ").slice(1).join(" ")+" ("+order.priority+")" : "Priority pending";
+  const lines = ["SiteTwin Maintenance Alert ("+order.display_code+")", "Location: "+location,
+    "Issue & Priority: "+issue+" · "+priority, ...(sopIds.length ? ["SOP Guide: "+sopIds.join(", ")] : []), "Open job: "+job.href];
   return "https://wa.me/?text="+encodeURIComponent(lines.join("\n"));
 }
 
@@ -242,7 +246,7 @@ export function OrderDetail({order, role, tag, offset, onChanged}: {
         onChanged?.(next);
       }}/>
       {detail && (tag || role==="technician") && live.issued_at && <a className="button button-outline share-action" target="_blank" rel="noopener noreferrer"
-        href={whatsAppLink(live, tag ?? live.zone_id, sops.map(sop=>sop.citation_id), window.location.origin)}>Share via WhatsApp ↗</a>}
+        href={whatsAppLink(live, detail.location ?? tag ?? zoneSeeds.find(z=>z.id===live.zone_id), title, sops.map(sop=>sop.citation_id), window.location.origin)}>Share via WhatsApp ↗</a>}
       </div>{role==="technician" && <small className="muted">The facility manager verifies the completed work and closes the order.</small>}
     </div> : <div role="tabpanel" id={tabId + "panel-trace"} aria-labelledby={tabId + "trace"}>
       <AgentTrace key={live.id} id={live.id} model={detail?.model_name} sops={sops}/>

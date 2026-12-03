@@ -196,7 +196,16 @@ class GroundedSop(Citation):
         )
 
 
+class LocationView(BaseModel):
+    id: UUID
+    building_code: str
+    floor_code: str
+    zone_code: str
+    label: str
+
+
 class OrderDetailView(OrderView):
+    location: LocationView | None = None
     technician: AssignedTechnician | None
     grounded_sops: list[GroundedSop]
     acoustic_profile: AcousticProfile | None
@@ -236,14 +245,6 @@ class TriageProgress(BaseModel):
     work_order: StepState
     twin: StepState
     finished: bool
-
-
-class LocationView(BaseModel):
-    id: UUID
-    building_code: str
-    floor_code: str
-    zone_code: str
-    label: str
 
 
 class ZoneView(LocationView):
@@ -361,6 +362,11 @@ class ReadViews:
         async with self.repo.sessions() as session:
             order = visible_order(await session.get(WorkOrder, incident_id), principal)
             now = await self.repo.now(session)
+            location = await session.scalar(
+                select(Zone).where(
+                    Zone.id == order.zone_id, Zone.facility_id == principal.facility_id
+                )
+            )
             roster = (
                 await session.scalar(
                     select(Technician).where(
@@ -406,6 +412,9 @@ class ReadViews:
         return OrderDetailView.from_order(
             order,
             now,
+            location=LocationView.model_validate(location, from_attributes=True)
+            if location
+            else None,
             technician=AssignedTechnician(name=roster.display_name, trade=roster.trade)
             if roster
             else None,

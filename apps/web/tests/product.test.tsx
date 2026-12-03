@@ -88,9 +88,9 @@ it("groups custom rooms by block and floor with live SLA and keyboard selection"
 
 it("encodes the zone, grounded SOP and authenticated job link for WhatsApp",()=>{
   const link=new URL(whatsAppLink({id:"abc",display_code:"WO-ABC",priority:"P1"},
-    {building_code:"A&B",floor_code:"2",zone_code:"shaft"},["SOP-EL-01"],"https://app.example.com"));
+    {building_code:"A&B",floor_code:"2",zone_code:"shaft",label:"Electrical shaft"},"Exposed live parts",["SOP-EL-01"],"https://app.example.com"));
   expect(link.origin).toBe("https://wa.me");
-  expect(link.searchParams.get("text")).toBe("WO-ABC\nZone: A&B / 2 / shaft\nPriority: P1\nSOP: SOP-EL-01\nhttps://app.example.com/jobs/abc");
+  expect(link.searchParams.get("text")).toBe("SiteTwin Maintenance Alert (WO-ABC)\nLocation: Electrical shaft (Level 2 · A&B)\nIssue & Priority: Exposed live parts · Critical (P1)\nSOP Guide: SOP-EL-01\nOpen job: https://app.example.com/jobs/abc");
 });
 
 it.each(["resident","technician"])("joins an existing facility as a %s",async role=>{
