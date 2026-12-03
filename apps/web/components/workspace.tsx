@@ -12,6 +12,11 @@ import { FacilitySetup } from "./facility-setup";
 import { Twin } from "./twin";
 import { TechnicianOrders } from "./orders";
 
+const technicianTitles: Record<string,string> = {
+  electrical_motor: "Electrical Technician", plumbing: "Plumber",
+  hvac_ac: "HVAC Technician", civil_safety: "Civil Safety Technician",
+};
+
 export function Workspace({initialRole, available, trades=[], initialTrade, accountTrade, facilitySlug, facilityName = "Demo Building", signedIn = false, userName, initialSetup = false}: {
   initialRole: Role; trades?:string[]; initialTrade?:string; accountTrade?:string; userName?: string; initialSetup?: boolean; available: Role[]; facilitySlug?:string; facilityName?: string; signedIn?: boolean;
 }) {
@@ -59,7 +64,7 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
     <aside className="sidebar">
       <div className="brand"><div className="brand-symbol"><Building2 size={23}/></div><span>SiteTwin<small>Facility operations</small></span></div>
       {role && <div className="site-label"><span className="site-icon"><MapPinned size={17}/></span><span>{facilityName}<small>Facility workspace</small></span></div>}
-      {signedIn && <div className="account-profile"><strong>{userName}</strong><small>{roleLabels[role]}</small></div>}
+      {signedIn && <div className="account-profile"><strong>{userName}</strong><small>{role === "technician" && accountTrade ? technicianTitles[accountTrade] : roleLabels[role]}</small></div>}
       <nav aria-label="Workspace navigation">
         {role === "manager" && <>
           <button aria-current={twin ? "page" : undefined} onClick={() => navigate("twin")}><Activity size={18}/>Digital Twin</button>

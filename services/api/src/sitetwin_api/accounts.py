@@ -96,7 +96,7 @@ class FacilityView(BaseModel):
 
 
 class Profile(BaseModel):
-    trade: str | None = None
+    trade: Domain | None = None
     id: UUID | None
     subject: str
     name: str | None

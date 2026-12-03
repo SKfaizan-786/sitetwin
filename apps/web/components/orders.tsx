@@ -41,6 +41,7 @@ export function useClock() {
 
 function Countdown({order, offset = 0}: {order: WorkOrder; offset?: number}) {
   const text = countdown(order, useClock() + offset);
+  if (order.status === "resolved") return <span className="resolved-pill"><CheckCircle2 size={14}/>Resolved</span>;
   const late = text.startsWith("Overdue") || order.sla_state === "escalated";
   return <span className={"sla" + (late ? " sla-late" : "")}><Clock3 size={15}/>{text}</span>;
 }
@@ -304,11 +305,12 @@ export function TechnicianOrders({specialty}:{specialty?:string} = {}) {
         <span><strong>{zoneSeeds.find(({id}) => id === job.zone_id)?.label ?? "Assigned zone"}</strong>
           <small>{job.display_code} · {readable(job.status)}</small></span>
       </button>)}</section>
-      <section className="panel shift-summary"><h2>Technician Shift Summary</h2><dl>
+      <section className="panel shift-summary"><h2>My Shift Summary</h2><dl>
         <div><dt>Active Jobs</dt><dd>{activeJobs.length}</dd></div>
         <div><dt>Acknowledged / Completed</dt><dd>{activeJobs.filter(job=>job.acknowledged_at).length} / {completedJobs.length}</dd></div>
-        <div><dt>Specialty Domain</dt><dd>{specialty ? trades[specialty] ?? (specialty==="Civil"?"Civil safety":specialty) : "Unavailable"}</dd></div>
+        {specialty && <div><dt>Specialty Domain</dt><dd>{trades[specialty] ?? (specialty==="Civil"?"Civil safety":specialty)}</dd></div>}
       </dl></section></aside>
+      {!loading && !error && !completed && !activeJobs.length && <article className="panel technician-empty"><CheckCircle2 size={24}/><p>{completedJobs.length > 0 ? "All caught up" : "Standing by"} — new jobs for your trade will appear here automatically.</p></article>}
       {selected && <article className="panel">
       <h2>{zoneSeeds.find(({id}) => id === selected.zone_id)?.label ?? "Assigned zone"}</h2>
       <OrderDetail tag={zoneSeeds.find(z=>z.id===selected.zone_id)} key={selected.id} order={selected} role="technician" onChanged={(next) => {

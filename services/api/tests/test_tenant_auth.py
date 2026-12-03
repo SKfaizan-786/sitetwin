@@ -101,6 +101,8 @@ async def add_tech(client, manager, slug):
     headers, profile = await login(client, email.upper())
     assert profile["role"] == "technician"
     assert profile["technician_id"] == tech["id"]
+    me = await client.get(f"{AUTH}/me", headers=headers)
+    assert me.json()["trade"] == tech["trade"]
     return headers, tech
 
 
