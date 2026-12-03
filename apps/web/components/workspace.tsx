@@ -10,6 +10,7 @@ import { Button } from "./ui/button";
 import { Intake } from "./intake";
 import { FacilitySetup } from "./facility-setup";
 import { Twin } from "./twin";
+import { ChangePassword } from "./change-password";
 import { TechnicianOrders } from "./orders";
 
 const technicianTitles: Record<string,string> = {
@@ -81,7 +82,8 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
           {trades.map(t=><option key={t} value={"technician:"+t}>Technician · {t}</option>)}
         </SelectField>
       </label>}
-      {role && <Button className="sign-out" variant="ghost" onClick={() => void signOut()} disabled={switching}>Sign out</Button>}
+      <footer className="account-actions">{signedIn && <ChangePassword/>}
+      {role && <Button className="sign-out" variant="ghost" onClick={() => void signOut()} disabled={switching}>Sign out</Button>}</footer>
     </aside>
     <main>
       <header className="page-header"><div>

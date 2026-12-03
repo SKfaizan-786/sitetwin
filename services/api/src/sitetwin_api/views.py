@@ -205,6 +205,7 @@ class LocationView(BaseModel):
 
 
 class OrderDetailView(OrderView):
+    reporter_note: str | None = None
     location: LocationView | None = None
     technician: AssignedTechnician | None
     grounded_sops: list[GroundedSop]
@@ -425,6 +426,7 @@ class ReadViews:
                 and chunk.version == citation.version
                 and chunk.section_anchor == citation.section_anchor
             ],
+            reporter_note=order.evidence.get("reporter_note"),
             acoustic_profile=order.evidence.get("acoustic_profile"),
             model_name=model.get("model_name") if model else None,
             has_photo_thumbnail=await asyncio.to_thread(

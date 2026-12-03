@@ -22,7 +22,7 @@ const samples = [
 type ReportLocation = Pick<Zone, "id" | "label" | keyof ZoneTag>;
 
 export function reportData(tag: ZoneTag, incident: string, options: {
-  photo?: File | null; acoustic?: AcousticProfile; gps?: GPS | null; danger?: Danger | "";
+  note?: string; photo?: File | null; acoustic?: AcousticProfile; gps?: GPS | null; danger?: Danger | "";
   retake?: string;
 }) {
   const data = new FormData();
@@ -32,6 +32,7 @@ export function reportData(tag: ZoneTag, incident: string, options: {
   data.set("incident_id", incident);
   if (options.photo) data.set("photo", options.photo);
   if (options.acoustic) data.set("acoustic_profile", JSON.stringify(options.acoustic));
+  if (options.note?.trim()) data.set("reporter_note",options.note.trim());
   if (options.gps) data.set("gps", JSON.stringify(options.gps));
   if (options.danger) data.set("immediate_danger", options.danger);
   if (options.retake) data.set("submission_id", options.retake);
@@ -45,6 +46,7 @@ export function Intake({demo = true,onViewTwin}: {demo?: boolean;onViewTwin?:(in
   const [building, setBuilding] = useState(demo ? "demo" : "");
   const [floor, setFloor] = useState("");
   const [zoneId, setZoneId] = useState("");
+  const [note,setNote]=useState("");
   const [danger, setDanger] = useState<Danger | "">("");
   const [gps, setGps] = useState<GPS | null>(null);
   const [gpsMessage, setGpsMessage] = useState("");
@@ -122,7 +124,17 @@ export function Intake({demo = true,onViewTwin}: {demo?: boolean;onViewTwin?:(in
     setRemaining(3);
   }
 
-  function changePhoto(file?: File) {
+  const previousLocation = useRef<{building:string; floor:string; zoneId:string} | null>(null);
+  function restoreSampleLocation() {
+    const previous = previousLocation.current;
+    if (!previous) return;
+    setBuilding(previous.building);
+    setFloor(previous.floor);
+    setZoneId(previous.zoneId);
+    previousLocation.current = null;
+  }
+
+  function changePhoto(file?: File, fromSample = false) {
     if (!file) return;
     if (camera.current) camera.current.value = "";
     if (upload.current) upload.current.value = "";
@@ -136,6 +148,7 @@ export function Intake({demo = true,onViewTwin}: {demo?: boolean;onViewTwin?:(in
     }
     request.current = null;
     clearSampleAudio();
+    if (!fromSample) restoreSampleLocation();
     setPhoto(file);
     setError("");
   }
@@ -160,8 +173,8 @@ export function Intake({demo = true,onViewTwin}: {demo?: boolean;onViewTwin?:(in
     setLocating(true);
     const position = await captureGps();
     if (attempt !== gpsAttempt.current) return;
-    setGps(position);
-    setGpsMessage(position ? "Location captured" : "Location unavailable. Use the building, floor, and zone below.");
+    setGps(position ? {lat:position.lat,lng:position.lng} : null);
+    setGpsMessage(position ? "GPS signal captured ("+(Number.isFinite(position.accuracy) ? "±"+Math.ceil(position.accuracy)+" m · " : "")+"coordinates kept private)" : "Location unavailable. Use the building, floor, and zone below.");
     setLocating(false);
   }
 
@@ -171,7 +184,7 @@ export function Intake({demo = true,onViewTwin}: {demo?: boolean;onViewTwin?:(in
     try {
       const response = await fetch("/samples/" + sample.slug + ".jpg");
       if (!response.ok) throw new Error("The sample image is unavailable.");
-      changePhoto(new File([await response.blob()], sample.slug + ".jpg", {type: "image/jpeg"}));
+      changePhoto(new File([await response.blob()], sample.slug + ".jpg", {type: "image/jpeg"}), true);
       const rate = 16000;
       const tone = Float32Array.from({length: rate * 3}, (_, i) =>
         .14 * Math.sin(2 * Math.PI * sample.frequency * i / rate));
@@ -183,6 +196,7 @@ export function Intake({demo = true,onViewTwin}: {demo?: boolean;onViewTwin?:(in
       setWave([]);
       setDanger("");
       const target = demo ? zoneSeeds[sample.zoneIndex] : zone ?? tenantZones[0];
+      previousLocation.current ??= {building, floor, zoneId};
       setBuilding(target.building_code);
       setFloor(target.floor_code);
       setZoneId(target.id);
@@ -198,7 +212,7 @@ export function Intake({demo = true,onViewTwin}: {demo?: boolean;onViewTwin?:(in
     sending.current = true; setBusy(true); setError("");
     try {
       request.current ??= reportData(zone, retake && result ? result.incident_id : crypto.randomUUID(), {
-        photo, acoustic: audio?.profile, gps, danger, retake: retake ? crypto.randomUUID() : undefined,
+        photo, acoustic: audio?.profile, gps, danger, note, retake: retake ? crypto.randomUUID() : undefined,
       });
       const id = String(request.current.get("incident_id"));
       setProgress(null);
@@ -221,11 +235,12 @@ export function Intake({demo = true,onViewTwin}: {demo?: boolean;onViewTwin?:(in
   }
 
   function newCapture(isRetake: boolean) {
+    previousLocation.current = null;
     request.current = null;
     setWatch(null); setProgress(null);
     clearSampleAudio();
     setPhoto(null); setPreview(""); setError(""); setRetake(isRetake);
-    if (!isRetake) { setResult(null); setGps(null); setGpsMessage(""); setAudio(null); setAudioMessage(""); setWave([]); setRemaining(3); setDanger(""); setFloor(""); setZoneId(""); }
+    if (!isRetake) { setNote(""); setResult(null); setGps(null); setGpsMessage(""); setAudio(null); setAudioMessage(""); setWave([]); setRemaining(3); setDanger(""); setFloor(""); setZoneId(""); }
   }
 
   if (busy && (!result || retake)) return <TriageStepper progress={progress}/>;
@@ -255,7 +270,7 @@ export function Intake({demo = true,onViewTwin}: {demo?: boolean;onViewTwin?:(in
         {photo ? <>
           {/* eslint-disable-next-line @next/next/no-img-element -- temporary local blob */}
           {preview && <img src={preview} alt="Selected evidence" />}
-          <Button variant="outline" onClick={() => {clearSampleAudio(); setPhoto(null); setPreview(""); request.current = null;}}><X size={15} />Remove photo</Button>
+          <Button variant="outline" onClick={() => {clearSampleAudio(); restoreSampleLocation(); setPhoto(null); setPreview(""); request.current = null;}}><X size={15} />Remove photo</Button>
         </> : <>
           <UploadCloud size={34} /><strong>Add a photo</strong><small>JPEG, PNG, or WebP · up to 5 MiB</small>
           <div className="button-row"><Button onClick={() => camera.current?.click()}><Camera size={17} />Take photo</Button>
@@ -295,15 +310,15 @@ export function Intake({demo = true,onViewTwin}: {demo?: boolean;onViewTwin?:(in
     <fieldset disabled={busy || loadingSample} className="panel intake-form">
       <h2>Location</h2><p className="muted">Select the indoor location of the fault.</p>
       <label>Building<SelectField label="Building" required value={building} disabled={retake} onValueChange={(value) => {
-        setBuilding(value); setFloor(""); setZoneId(""); request.current = null;
+        previousLocation.current = null; setBuilding(value); setFloor(""); setZoneId(""); request.current = null;
       }}>
         {!demo && <option value="">Select building or block</option>}
         {buildings.map((code) => <option key={code} value={code}>{demo ? "Demo Building" : code}</option>)}
       </SelectField></label>
-      <label>Floor<SelectField label="Floor" required value={floor} disabled={retake || !building} onValueChange={(value) => {setFloor(value); setZoneId(""); request.current = null;}}>
+      <label>Floor<SelectField label="Floor" required value={floor} disabled={retake || !building} onValueChange={(value) => {previousLocation.current = null; setFloor(value); setZoneId(""); request.current = null;}}>
         <option value="">Select floor</option>{floors.map((code) => <option key={code} value={code}>{demo ? floorLabels[code] : code}</option>)}
       </SelectField></label>
-      <label>Zone<SelectField label="Zone" required value={zoneId} disabled={retake || !floor} onValueChange={(value) => {setZoneId(value); request.current = null;}}>
+      <label>Zone<SelectField label="Zone" required value={zoneId} disabled={retake || !floor} onValueChange={(value) => {previousLocation.current = null; setZoneId(value); request.current = null;}}>
         <option value="">Select zone</option>{zones.filter((entry) => entry.building_code === building && entry.floor_code === floor).map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
       </SelectField></label>
       {demo && <><Button variant="outline" disabled={locating} onClick={location}><LocateFixed size={16}/>{locating ? "Locating…" : "Use device location"}</Button>
@@ -311,6 +326,7 @@ export function Intake({demo = true,onViewTwin}: {demo?: boolean;onViewTwin?:(in
         gpsAttempt.current++; setLocating(false); setGps(null); setGpsMessage("Location skipped. Use the indoor tag.");
       }}>Skip location</Button>}
       <small role="status">{gpsMessage || "Optional · corroborates the indoor tag"}</small></>}
+      {!demo && <small className="muted">GPS corroboration is optional. Without building coordinates, your selected building, floor, and zone identify the location.</small>}
       <label>Immediate hazard<SelectField label="Immediate hazard" value={danger} onValueChange={(value) => {setDanger(value as Danger | ""); request.current = null;}}>
         <option value="">None observed</option><option value="smoke_at_motor">Smoke at motor</option>
         <option value="smoke_at_air_handler">Smoke at air handler</option>
@@ -318,6 +334,8 @@ export function Intake({demo = true,onViewTwin}: {demo?: boolean;onViewTwin?:(in
         <option value="falling_material">Falling material</option>
       </SelectField></label>
       {error && <p role="alert" className="error">{error}</p>}
+      <label>Field note <input className="field-note" type="text" maxLength={200} value={note}
+        placeholder="Optional: describe what you see or hear" onChange={event=>{setNote(event.target.value);request.current=null;}}/></label>
       <Button type="submit" disabled={busy || recording || locating}><Send size={17}/>{busy ? "Submitting…" : "Submit report"}</Button>
     </fieldset>
   </form>;

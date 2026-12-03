@@ -187,11 +187,11 @@ export async function captureAudio(monitor: Monitor, signal: AbortSignal) {
   }
 }
 
-export function captureGps(provider = typeof navigator === "undefined" ? undefined : navigator.geolocation): Promise<GPS | null> {
+export function captureGps(provider = typeof navigator === "undefined" ? undefined : navigator.geolocation): Promise<(GPS & {accuracy:number}) | null> {
   if (!provider) return Promise.resolve(null);
   return new Promise((resolve) => provider.getCurrentPosition(
-    ({coords}) => resolve({lat: coords.latitude, lng: coords.longitude}),
+    ({coords}) => resolve({lat: coords.latitude, lng: coords.longitude, accuracy:coords.accuracy}),
     () => resolve(null),
     {enableHighAccuracy: true, timeout: 8000, maximumAge: 0},
-  )).catch(() => null) as Promise<GPS | null>;
+  )).catch(() => null) as Promise<(GPS & {accuracy:number}) | null>;
 }

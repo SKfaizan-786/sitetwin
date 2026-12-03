@@ -493,6 +493,7 @@ async def test_report_to_wire_tools_and_live_sse(live, photo, optional_sensors):
                 REPORTS,
                 data=data
                 | {
+                    "reporter_note": "  Fan\n rattles\x00near vent. ",
                     "acoustic_profile": json.dumps(PROFILE),
                     "gps": json.dumps(GPS),
                 },
@@ -517,6 +518,12 @@ async def test_report_to_wire_tools_and_live_sse(live, photo, optional_sensors):
         assert zone["active_incidents"][0]["ack_due_at"].endswith("Z")
 
     assert model.calls[0]["acoustic_profile"] == (PROFILE if optional_sensors else None)
+    expected_note = "Fan rattles near vent." if optional_sensors else None
+    assert model.calls[0]["untrusted_reporter_note"] == expected_note
+    detail = await client.get(
+        f"{ORDERS}/{data['incident_id']}/detail", headers=auth("manager")
+    )
+    assert detail.json()["reporter_note"] == expected_note
     assert "gps" not in model.calls[0]
     traces = await get_traces(client, data["incident_id"])
     successful = [

@@ -211,6 +211,7 @@ export function OrderDetail({order, role, tag, offset, onChanged}: {
           {detail?.has_photo_thumbnail ? <PhotoThumbnail key={live.updated_at} id={live.id}/>
             : <p className="muted">{detail ? "No retained photo." : "Loading evidence…"}</p>}
           <AcousticSignature profile={detail?.acoustic_profile}/>
+          {detail?.reporter_note && <div className="reporter-note"><h4>Field note</h4><p>{detail.reporter_note}</p></div>}
         </div>
       </section>
       <section className="incident-card diagnosis">

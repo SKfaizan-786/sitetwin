@@ -25,7 +25,7 @@ function leadingIncident(incidents: Incident[]) {
   )[0];
 }
 
-const icons = {electrical:Zap, water:Droplets, hvac:Wind, common:Building2};
+export const zoneIcons = {electrical:Zap, water:Droplets, hvac:Wind, common:Building2};
 export function zoneDomain(name: string) {
   if (/electrical|panel|shaft/i.test(name)) return "electrical";
   if (/pump|water|tank/i.test(name)) return "water";
@@ -42,7 +42,7 @@ function PlanRoom({zone, label, fullLabel, elementId, fallbackId, xy: [x,y,w,h],
   zone?:Zone; label:string; fullLabel:string; elementId:string; fallbackId:string;
   xy:readonly number[]; selected?:string|null; hidden?:boolean; now:number; onSelect:(id:string)=>void;
 }) {
-  const Icon = icons[zoneDomain(fullLabel+" "+(zone?.zone_code ?? ""))];
+  const Icon = zoneIcons[zoneDomain(fullLabel+" "+(zone?.zone_code ?? ""))];
   const state = zone?.view_state;
   const id = zone?.id ?? fallbackId;
   const count = zone?.active_incidents.length ?? 0;

@@ -41,6 +41,7 @@ export type WorkOrder = Incident & {
 };
 export type GroundedSop = Citation & { title: string; safety: string[]; common_spares: string[]; excerpt: string };
 export type WorkOrderDetail = WorkOrder & {
+  reporter_note?: string | null;
   location?: (ZoneTag & {label:string}) | null;
   technician: { name: string; trade: string } | null; grounded_sops: GroundedSop[];
   acoustic_profile: AcousticProfile | null; model_name: string | null;

@@ -75,6 +75,15 @@ it("loads a joined resident's building, floor and zone from the reporter endpoin
 });
 
 describe("phone evidence", () => {
+  it("shows GPS accuracy without displaying coordinates", async()=>{
+    Object.defineProperty(navigator,"geolocation",{configurable:true,value:{
+      getCurrentPosition:(done:PositionCallback)=>done({coords:{latitude:12.34567,longitude:65.4321,accuracy:8.4}} as GeolocationPosition),
+    }});
+    render(<Intake/>);
+    fireEvent.click(screen.getByRole("button",{name:"Use device location"}));
+    expect(await screen.findByText("GPS signal captured (±9 m · coordinates kept private)")).toBeTruthy();
+    expect(screen.queryByText(/12\.34567|65\.4321/)).toBeNull();
+  });
   it.each([44100, 48000])("extracts Hann FFT features from 440 Hz at %i Hz", (rate) => {
     const tone = Float32Array.from({length: rate * 3}, (_, i) => 0.5 * Math.sin(2 * Math.PI * 440 * i / rate));
     const metrics = acousticFeatures(tone, rate);
@@ -119,6 +128,7 @@ describe("phone evidence", () => {
     });
     choose("Floor","Basement");
     choose("Zone",zone.label);
+    fireEvent.change(screen.getByLabelText("Field note"),{target:{value:"  Pump hums  "}});
     fireEvent.click(screen.getByRole("button", {name: "Submit report"}));
     await screen.findByText("Report received");
     expect(screen.getAllByText("Awaiting manager review")).toHaveLength(2);
@@ -129,6 +139,7 @@ describe("phone evidence", () => {
     expect(body.get("building_code")).toBe("demo");
     expect(body.get("floor_code")).toBe("B");
     expect(body.get("zone_code")).toBe("pump-room");
+    expect(body.get("reporter_note")).toBe("Pump hums");
     expect((body.get("photo") as File).name).toBe("evidence.png");
     expect(body.has("gps")).toBe(false);
     expect(body.has("acoustic_profile")).toBe(false);
@@ -152,6 +163,8 @@ describe("phone evidence", () => {
     fireEvent.click(screen.getByRole("button", {name:"Electrical"}));
     await screen.findByText("Synthetic acoustic profile loaded");
     fireEvent.click(screen.getByRole("button", {name:"Remove photo"}));
+    expect(screen.getByRole("combobox",{name:"Floor"}).textContent).toContain("Select floor");
+    expect((screen.getByRole("combobox",{name:"Zone"}) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText(/Ready · 3.0s ambient sample/)).toBeTruthy();
     expect(screen.queryByText("Acoustic Signature")).toBeNull();
     expect(screen.queryByText("Synthetic acoustic profile loaded")).toBeNull();

@@ -56,6 +56,11 @@ class LoginInput(AccountInput):
     password: Annotated[str, StringConstraints(min_length=1, max_length=256)]
 
 
+class ChangePasswordInput(AccountInput):
+    current_password: Annotated[str, StringConstraints(min_length=1, max_length=256)]
+    new_password: Password
+
+
 class RegisterInput(AccountInput):
     name: Label
     email: EmailStr
@@ -301,6 +306,33 @@ def account_routes(repo: Repository, settings: Settings) -> APIRouter:
         ):
             raise HTTPException(401, "Invalid email or password")
         return issue_session(key, row.User, row.Facility, response)
+
+    @router.post("/auth/change-password", tags=["Auth"], status_code=204)
+    async def change_password(
+        body: ChangePasswordInput, principal: Authenticated, request: Request
+    ) -> Response:
+        if principal.user_id is None:
+            raise HTTPException(403, "A signed-in account is required")
+        limiter.check(request)
+        async with repo.sessions.begin() as session:
+            user = await session.scalar(
+                select(User)
+                .where(
+                    User.id == principal.user_id,
+                    User.facility_id == principal.facility_id,
+                )
+                .with_for_update()
+            )
+            if user is None:
+                raise HTTPException(401, "Authentication required")
+            version, salt, expected = user.password_hash.split(":")
+            actual = await derive(body.current_password, bytes.fromhex(salt))
+            if version != "scrypt-v1" or not compare_digest(
+                actual, bytes.fromhex(expected)
+            ):
+                raise HTTPException(400, "Current password is incorrect")
+            user.password_hash = await hash_password(body.new_password)
+        return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
     @router.get("/auth/me", tags=["Auth"])
     async def me(principal: Authenticated, response: Response) -> Profile:
