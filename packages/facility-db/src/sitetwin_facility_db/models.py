@@ -184,9 +184,32 @@ class User(Base):
     email: Mapped[str] = mapped_column(unique=True)
     name: Mapped[str]
     password_hash: Mapped[str]
+    reset_token_hash: Mapped[str | None] = mapped_column(unique=True)
+    reset_expires_at: Mapped[datetime | None]
+    session_version: Mapped[int] = mapped_column(server_default="0")
     role: Mapped[str]
     technician_id: Mapped[UUID | None] = mapped_column(unique=True)
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class PendingSignup(Base):
+    __tablename__ = "pending_signups"
+    __table_args__ = (
+        Index("ix_pending_signup_email_sent", "email", "sent_at"),
+        Index("ix_pending_signup_created", "created_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    email: Mapped[str]
+    kind: Mapped[str]
+    details: Mapped[dict] = mapped_column(JSON_VALUE)
+    password_hash: Mapped[str]
+    otp_hash: Mapped[str]
+    otp_expires_at: Mapped[datetime]
+    attempts: Mapped[int] = mapped_column(server_default="0")
+    sends: Mapped[int] = mapped_column(server_default="1")
+    created_at: Mapped[datetime]
+    sent_at: Mapped[datetime]
 
 
 class WorkOrder(Base):

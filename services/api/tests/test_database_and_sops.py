@@ -65,6 +65,7 @@ def test_postgresql_model_constraints():
         "agent_traces",
         "facilities",
         "users",
+        "pending_signups",
         "email_notifications",
     }
     dialect = postgresql.dialect()

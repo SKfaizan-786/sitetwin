@@ -74,6 +74,12 @@
 .auth-shell input,.setup-panel input {min-width:0;width:100%;padding:.65rem .8rem;background:#fff;border:1px solid #bccbc0;border-radius:.45rem;}
 .auth-content .floor-filters {margin:0;}
 .auth-content small,.optional-address,.slug-preview,.account-link {font-size:.83rem;color:#4a6253;}
+.auth-link-row {display:flex;align-items:baseline;justify-content:space-between;gap:1rem;}
+.auth-link-row .account-link {text-decoration:underline;text-underline-offset:.15em;}
+.auth-link-row button.account-link {border:0;background:transparent;padding:0;cursor:pointer;}
+.auth-verify {animation:auth-enter .2s ease-out;}
+@keyframes auth-enter {from {opacity:.6;transform:translateY(.25rem);} to {opacity:1;transform:translateY(0);}}
+@media (prefers-reduced-motion:reduce) {.auth-verify {animation:none;}}
 .slug-preview {display:flex;align-items:baseline;gap:.4rem;flex-wrap:wrap;margin-top:-.55rem;}
 .slug-preview code {overflow-wrap:anywhere;}
 .slug-preview button {text-decoration:underline;}

@@ -76,6 +76,26 @@ it("registers a manager through FastAPI and keeps the session token server-side"
   expect(await reply.json()).toEqual({role:"manager"});
 });
 
+it("sets an account cookie only after the signup challenge has been verified", async () => {
+  upstream.mockResolvedValueOnce(Response.json({signup_id:"synthetic-signup"}, {status:202}));
+  const register = new Request("http://web.test/api/session", {method:"POST", body:JSON.stringify({
+    action:"register", email:"manager@example.com", password:"synthetic password",
+  })});
+  const pending = await signIn(register);
+  expect(pending.status).toBe(202);
+  expect(await pending.json()).toEqual({signup_id:"synthetic-signup"});
+  expect(setAccountSession).not.toHaveBeenCalled();
+
+  upstream.mockResolvedValueOnce(Response.json({access_token:"synthetic-verified-session", expires_in:3600}));
+  const verify = new Request("http://web.test/api/session", {method:"POST", body:JSON.stringify({
+    action:"verify-otp", signup_id:"synthetic-signup", code:"012345",
+  })});
+  const verified = await signIn(verify);
+  expect(upstream.mock.calls[1][0]).toEqual(new URL("http://api.test/api/v1/auth/verify-otp"));
+  expect(verified.status).toBe(204);
+  expect(setAccountSession).toHaveBeenCalledWith("synthetic-verified-session", 3600, verify);
+});
+
 it("uses the account bearer for My Assigned Jobs", async () => {
   accountToken.mockResolvedValue("synthetic-session");
   const request = new Request("http://web.test/api/backend/work-orders");
