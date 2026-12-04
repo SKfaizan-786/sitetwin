@@ -12,7 +12,7 @@ const {accountToken, setAccountSession} = vi.hoisted(() => ({
 vi.mock("@/lib/session", () => ({
   accountToken,
   backendUrl: (path: string) => new URL("/api/v1/" + path, "http://api.test"),
-  currentRole: async () => "resident",
+  currentDemo: async () => ({role:"resident"}),
   sameOrigin: () => true,
   tokenFor: () => "synthetic-token",
   setAccountSession,

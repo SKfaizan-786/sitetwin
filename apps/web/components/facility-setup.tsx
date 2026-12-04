@@ -1,9 +1,17 @@
 "use client";
 
+import { SelectField } from "./ui/select-field";
+
 import {useEffect,useState,type FormEvent} from "react";
+import type {Zone} from "@/lib/contracts";
 import {api} from "@/lib/api";
 import {Button} from "./ui/button";
+import {PasswordField} from "./password-field";
 
+import { Copy, Share2 } from "lucide-react";
+import {zoneIcons,zoneDomain} from "./floor-plan";
+
+const tradeLabels:Record<string,string>={electrical_motor:"Electrician",plumbing:"Plumber",hvac_ac:"HVAC Technician",civil_safety:"Civil Safety"};
 const templates = {
   "Electrical shaft": ["Tower A","2","Electrical Shaft"],
   "Pump room": ["Service Block","Basement","Pump Room"],
@@ -17,13 +25,30 @@ function code(label:string) {
 
 export function FacilitySetup({onTwin,slug}:{slug?:string;onTwin:()=>void}) {
   const [step,setStep] = useState<"zones"|"technicians">("zones");
-  const [manual,setManual]=useState(false);
+  const [invitation,setInvitation]=useState<{email:string;text:string}|null>(null);
+  const [copyOnly,setCopyOnly]=useState(false);
+  const [addingTechnician,setAddingTechnician]=useState(false);
   const [revision,setRevision]=useState(0);
   const [location,setLocation] = useState<string[]>(["","",""]);
   const [busy,setBusy] = useState(false);
   const [feedback,setFeedback] = useState("");
   const [failure,setFailure] = useState("");
-  function go(next:typeof step) { setManual(false); setStep(next); setFeedback(""); setFailure(""); }
+  function go(next:typeof step) { setInvitation(null); setAddingTechnician(false); setStep(next); setFeedback(""); setFailure(""); }
+  async function shareSignIn(action: "share" | "copy") {
+    if (!invitation) return;
+    setFailure("");
+    const nativeShare = action === "share";
+    try {
+      if (nativeShare) { const tab=window.open("about:blank","_blank"); if (!tab) throw new Error("Popup blocked"); tab.opener=null; try { await navigator.clipboard.writeText(invitation.text); tab.location.href="https://api.whatsapp.com/send?text=SiteTwin%20technician%20sign-in"; } catch(error) { tab.close(); throw error; } }
+      else await navigator.clipboard.writeText(invitation.text);
+      setFeedback(nativeShare ? "Details copied. Choose the technician in WhatsApp and paste the message." : "Sign-in details copied.");
+      setInvitation(null);
+    } catch(error) {
+      if (error instanceof Error && error.name === "AbortError") return;
+      if (nativeShare) setCopyOnly(true);
+      setFailure(nativeShare ? "Sharing is unavailable. Try copying the sign-in details." : "Could not copy. Check your browser’s clipboard permission and retry.");
+    }
+  }
   async function submit(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form=event.currentTarget;
@@ -34,28 +59,50 @@ export function FacilitySetup({onTwin,slug}:{slug?:string;onTwin:()=>void}) {
     try {
       await api("facility/"+step,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
       setFeedback(zone ? "Added "+location.join(" / ")+".":"Added "+fields.name+". The technician can now sign in.");
-      if(zone) setLocation([location[0],location[1],""]); else {form.reset();setRevision(value=>value+1);setManual(false);}
+      if(zone) {setLocation([location[0],location[1],""]);setRevision(value=>value+1);} else {
+        const text = [`Hi ${fields.name}, your SiteTwin technician account is ready.`,
+          "", ...(window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1" ? [] : ["Sign in: "+new URL("/login",window.location.origin).href]),
+          "Email: "+fields.email, "Temporary password: "+fields.password,
+          "", "After signing in, choose Change password in the sidebar to set your own password."].join("\n");
+        setInvitation({email:String(fields.email),text});
+        setCopyOnly(false);
+        setAddingTechnician(false);
+        form.reset();setRevision(value=>value+1);}
     } catch(err) {setFailure(err instanceof Error?err.message:"Could not save. Please retry.");}
     finally {setBusy(false);}
   }
-  return <section className="setup-panel panel">{step==="technicians" && slug && <p>Facility Join Code <code>{slug}</code> <Button variant="outline" onClick={async()=>{try{await navigator.clipboard.writeText(slug);setFeedback("Join code copied.");}catch{setFailure("Select the join code and copy it manually.");}}}>Copy</Button></p>}<div className="floor-filters" aria-label="Setup steps">
+  return <section className="setup-panel"><div className="floor-filters" aria-label="Setup steps">
     <button disabled={busy} aria-pressed={step==="zones"} onClick={()=>go("zones")}>1 · Locations</button>
     <button disabled={busy} aria-pressed={step==="technicians"} onClick={()=>go("technicians")}>2 · Team &amp; Roster</button></div>
-    {step==="technicians" && <><TeamDirectory key={revision}/><Button variant="outline" aria-expanded={manual} onClick={()=>setManual(!manual)}>+ Add technician manually</Button></>}
-    {(step==="zones" || manual) && <form key={step} className="intake-form" onSubmit={submit}><fieldset disabled={busy}>
+    <div className={step==="zones" ? "setup-columns setup-locations" : "setup-columns setup-team"}>
+    {step==="technicians" && <section className="panel">{step==="technicians" && slug && <p className="join-code">Facility Join Code <code>{slug}</code> <Button variant="outline" onClick={async()=>{try{await navigator.clipboard.writeText(slug);setFeedback("Join code copied.");}catch{setFailure("Select the join code and copy it manually.");}}}>Copy</Button></p>}<TeamDirectory key={revision}/></section>}
+    <section className="panel technician-editor">
+    {step==="technicians" && <><h2>Quick-add a technician</h2><div className="button-row"><Button className="manual-add-toggle" variant="outline" disabled={busy} aria-expanded={addingTechnician}
+      onClick={()=>{setInvitation(null);setAddingTechnician(!addingTechnician);}}>
+      {addingTechnician ? "Cancel" : "+ Add technician manually"}</Button></div></>}
+    {invitation && <div className="signin-share"><strong>Sign-in details for {invitation.email}</strong>
+      <div className="button-row"><Button variant="outline" onClick={()=>shareSignIn("copy")}>
+        <Copy size={15}/>Copy sign-in details</Button>
+        {!copyOnly && <Button variant="outline" onClick={()=>shareSignIn("share")}>
+          <Share2 size={15}/>Share via WhatsApp</Button>}
+        <Button variant="ghost" onClick={()=>setInvitation(null)}>Dismiss</Button></div></div>}
+    {(step==="zones" || addingTechnician) && <form key={step} className="intake-form" onSubmit={submit}><fieldset disabled={busy}>
     <h2>{step==="zones"?"Add a zone":"Add a technician"}</h2>
     {step==="zones"?<><p>Choose a starter location or enter a block, floor, and zone.</p>
-      <div className="button-row">{Object.entries(templates).map(([name,values])=><Button key={name} variant="outline" onClick={()=>setLocation([...values])}>{name}</Button>)}</div>
+      <div className="button-row">{Object.entries(templates).map(([name,values])=>{
+        const selected=values.every((value,i)=>value===location[i]);
+        return <Button key={name} variant="outline" aria-pressed={selected} onClick={()=>setLocation(selected?["","",""]:[...values])}>{name}</Button>;})}</div>
       {["Block or tower","Floor","Zone name"].map((label,i)=><label key={label}>{label}<input required maxLength={80} pattern="[A-Za-z0-9_ \-]*[A-Za-z0-9_][A-Za-z0-9_ \-]*" title="Use letters, numbers, spaces, underscores, or hyphens" value={location[i]} onChange={e=>setLocation(location.map((v,n)=>n===i?e.target.value:v))}/></label>)}</>:
       <><p>This account receives jobs for its trade across the facility.</p>
       <label>Name<input required name="name" maxLength={160}/></label>
       <label>Email<input required type="email" name="email"/></label>
-      <label>Trade<select name="trade"><option value="electrical_motor">Electrical / motor</option><option value="plumbing">Plumbing</option><option value="hvac_ac">HVAC / AC</option><option value="civil_safety">Civil safety</option></select></label>
-      <label>Initial password<input type="password" required autoComplete="new-password" minLength={12} maxLength={256} name="password"/><small>At least 12 characters</small></label></>}
-      <Button type="submit">{step==="zones"?"Add zone":"Create technician account"}</Button></fieldset></form>}
+      <label>Trade<SelectField label="Trade" name="trade">{Object.entries(tradeLabels).map(([value,label])=><option key={value} value={value}>{label}</option>)}</SelectField></label>
+      <PasswordField label="Initial password" name="password"/></>}
+      <div className="button-row"><Button type="submit">{step==="zones"?"Add zone":"Create technician account"}</Button>{step==="zones" && location.some(Boolean) && <Button variant="ghost" onClick={()=>setLocation(["","",""])}>Clear</Button>}</div></fieldset></form>}
+    </section>{step==="zones" && <ConfiguredZones revision={revision}/>}</div>
     {feedback && <p role="status">{feedback}</p>}{failure && <p className="error" role="alert">{failure}</p>}
-    <div className="button-row">{step==="zones" && <Button disabled={busy} variant="outline" onClick={()=>go("technicians")}>Continue to technicians</Button>}
-      <Button disabled={busy} variant="ghost" onClick={onTwin}>View Digital Twin</Button></div>
+    <div className="button-row setup-actions">{step==="zones" && <Button disabled={busy} onClick={()=>go("technicians")}>Continue to technicians</Button>}
+      <Button disabled={busy} variant="outline" onClick={onTwin}>View Digital Twin</Button></div>
   </section>;
 }
 
@@ -65,6 +112,7 @@ type Members = {
 };
 
 function TeamDirectory() {
+  const [technicians,showTechnicians]=useState(true);
   const [members,setMembers]=useState<Members|null>(null);
   const [failed,setFailed]=useState(false);
   useEffect(()=>{
@@ -82,11 +130,39 @@ function TeamDirectory() {
   },[]);
   return <div className="team-directory">
     {failed && <p role="alert">Could not refresh the directory. Retrying shortly.</p>}
-    {members ? <><h2>Technicians Roster ({members.technicians.length})</h2>
+    {members ? <><div className="floor-filters" role="group" aria-label="Member directory">
+      <button aria-pressed={technicians} onClick={()=>showTechnicians(true)}>Technicians ({members.technicians.length})</button>
+      <button aria-pressed={!technicians} onClick={()=>showTechnicians(false)}>Residents &amp; Guards ({members.residents_and_guards.length})</button></div>
+      <div className="member-scroll">{technicians ? <>
       {members.technicians.length===0 && <p>No technicians yet.</p>}
-      <ul>{members.technicians.map(t=><li key={t.id}><strong>{t.display_name}</strong> · {t.trade.replaceAll("_"," ")} · {t.active?"Active":"Inactive"}<small>{t.email ?? "No email on file"}</small></li>)}</ul>
-      <h2>Residents &amp; Guards ({members.residents_and_guards.length})</h2>
+      <ul>{members.technicians.map(t=><li key={t.id}><strong>{t.display_name}</strong> · {tradeLabels[t.trade] ?? t.trade} · {t.active?"Active":"Inactive"}<small>{t.email ?? "No email on file"}</small></li>)}</ul>
+      </> : <>
       {members.residents_and_guards.length===0 && <p>No residents or guards yet.</p>}
-      <ul>{members.residents_and_guards.map(m=><li key={m.id}><strong>{m.name}</strong> · {m.role}<small>{m.email}</small></li>)}</ul></> : !failed && <p>Loading directory…</p>}
+      <ul>{members.residents_and_guards.map(m=><li key={m.id}><strong>{m.name}</strong> · {m.role}<small>{m.email}</small></li>)}</ul></>}</div></> : !failed && <p>Loading directory…</p>}
   </div>;
+}
+
+type LocationRow=Pick<Zone,"id"|"building_code"|"floor_code"|"label">;
+function ConfiguredZones({revision}:{revision:number}) {
+  const [rows,setRows]=useState<LocationRow[]|null>(null);
+  const [selectedBlock,setSelectedBlock]=useState("");
+  const blocks=[...new Set(rows?.map(row=>row.building_code))].sort();
+  const block=blocks.includes(selectedBlock) ? selectedBlock : blocks[0];
+  const group=rows?.filter(row=>row.building_code===block) ?? [];
+  const [failed,setFailed]=useState(false);
+  useEffect(()=>{
+    const controller=new AbortController();
+    api<LocationRow[]>("facility/locations",{signal:controller.signal})
+      .then(data=>{if(!controller.signal.aborted){setRows(data);setFailed(false);}})
+      .catch(()=>{if(!controller.signal.aborted)setFailed(true);});
+    return ()=>controller.abort();
+  },[revision]);
+  return <section className="panel configured-zones"><h2>Configured Zones{rows && " ("+rows.length+")"}</h2>
+    {failed ? <p role="alert">Could not load configured zones.</p> : !rows ? <p>Loading locations…</p> : !rows.length && <p>No zones configured yet.</p>}
+    {blocks.length>0 && <div className="floor-filters block-selector" role="group" aria-label="Select building block">
+      {blocks.map(name=><button key={name} type="button" aria-pressed={name===block} onClick={()=>setSelectedBlock(name)}>{name}</button>)}
+    </div>}
+    <div key={block} className="configured-zone-list">{[...new Set(group.map(row=>row.floor_code))].sort().map(floor=>
+      <div className="zone-floor" key={floor}><strong>{floor}</strong><ul>{group.filter(row=>row.floor_code===floor).map(row=>{const Icon=zoneIcons[zoneDomain(row.label)];return <li key={row.id}><Icon size={18} strokeWidth={1.5} aria-hidden="true"/>{row.label}</li>;})}</ul></div>)}</div>
+  </section>;
 }

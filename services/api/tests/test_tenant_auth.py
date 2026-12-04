@@ -101,6 +101,8 @@ async def add_tech(client, manager, slug):
     headers, profile = await login(client, email.upper())
     assert profile["role"] == "technician"
     assert profile["technician_id"] == tech["id"]
+    me = await client.get(f"{AUTH}/me", headers=headers)
+    assert me.json()["trade"] == tech["trade"]
     return headers, tech
 
 
@@ -565,3 +567,30 @@ async def test_joined_reporter_sees_only_own_location_choices(live, role):
     assert locations.status_code == 200
     assert locations.json() == [ZONE | {"id": zone["id"], "label": "East pump"}]
     assert (await client.get(ZONES, headers=headers)).status_code == 403
+
+
+async def test_change_password_for_quick_add_account(live):
+    client, _, _, _, _ = live
+    manager, _ = await signup(client, "password-test")
+    headers, tech = await add_tech(client, manager, "password-test")
+    path = f"{AUTH}/change-password"
+    body = {
+        "current_password": PASSWORD,
+        "new_password": "replacement fixture password",
+    }
+    assert (await client.post(path, json=body)).status_code == 401
+    assert (
+        await client.post(
+            path, headers=headers, json=body | {"current_password": "incorrect"}
+        )
+    ).status_code == 400
+    assert (
+        await client.post(path, headers=headers, json=body | {"new_password": "short"})
+    ).status_code == 422
+    assert (await client.post(path, headers=headers, json=body)).status_code == 204
+    for password, status in [(PASSWORD, 401), (body["new_password"], 200)]:
+        assert (
+            await client.post(
+                f"{AUTH}/login", json={"email": tech["email"], "password": password}
+            )
+        ).status_code == status

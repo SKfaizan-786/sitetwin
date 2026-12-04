@@ -1,4 +1,4 @@
-import { accountToken, backendUrl, currentRole, sameOrigin, tokenFor } from "@/lib/session";
+import { accountToken, backendUrl, currentDemo, sameOrigin, tokenFor } from "@/lib/session";
 import { allowed } from "@/lib/proxy-policy";
 import { roles } from "@/lib/contracts";
 import { forwardedAddress } from "@/lib/client-address.mjs";
@@ -7,12 +7,13 @@ export const runtime = "nodejs";
 
 async function proxy(request: Request, context: {params: Promise<{path: string[]}>}) {
   const token = await accountToken();
-  const role = token ? null : await currentRole();
-  const bearer = token ?? (role ? tokenFor(role) : undefined);
+  const demo = token ? null : await currentDemo();
+  const role=demo?.role;
+  const bearer = token ?? (role ? tokenFor(role,demo?.trade) : undefined);
   if (!bearer) return Response.json({detail: "Sign in to continue"}, {status: 401});
   const path = (await context.params).path.join("/");
   // FastAPI validates the account token and enforces the account's role and tenant.
-  const allowedPath = role ? allowed(role, request.method, path)
+  const allowedPath = path === "auth/change-password" ? Boolean(token) && request.method === "POST" : role ? allowed(role, request.method, path)
     : roles.some((candidate) => allowed(candidate, request.method, path));
   if ((!token && path.startsWith("facility/")) || !allowedPath || (request.method === "POST" && !sameOrigin(request))) {
     return Response.json({detail: "Action unavailable for this role"}, {status: 403});
@@ -29,7 +30,7 @@ async function proxy(request: Request, context: {params: Promise<{path: string[]
   const headers = new Headers({"Authorization": "Bearer " + bearer});
   const contentType = request.headers.get("content-type");
   if (contentType) headers.set("Content-Type", contentType);
-  if (path === "reports" && process.env.SITETWIN_SANITIZED_INGRESS === "1") {
+  if ((path === "reports" || path === "auth/change-password") && process.env.SITETWIN_SANITIZED_INGRESS === "1") {
     const client = forwardedAddress(request.headers.get("x-forwarded-for"), request.headers.get("x-real-ip"));
     if (client) headers.set("X-Forwarded-For", client);
   }

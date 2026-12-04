@@ -46,3 +46,5 @@ pnpm --dir apps/web build
 ```
 
 The frontend tests cover FFT extraction and sensor-denial fallbacks, report creation, the seven-zone map, SSE state updates, and the manager and technician action contracts.
+
+Demo technician switching uses one API bearer per seeded technician. Configure the four trade-specific server variables in `.env.example` with the corresponding technician bearers from `API_AUTH_TOKENS`, or share that mapping with the web server. Restart both services after configuration changes.

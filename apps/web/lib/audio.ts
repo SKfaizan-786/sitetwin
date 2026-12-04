@@ -6,6 +6,7 @@ const dbfs = (value: number) => Math.max(-120, Math.min(0, 20 * Math.log10(value
 
 export type AcousticCapture = {
   profile: AcousticProfile;
+  displayBars: number[];
   peakDb: number;
   bands: [number, number, number];
   pattern: "Quiet" | "Steady" | "Variable / rattling" | "High-frequency / hiss";
@@ -62,6 +63,18 @@ function spectrum(samples: Float64Array, start: number) {
   return real.slice(0, FFT_SIZE / 2 + 1).map((re, i) => re * re + imaginary[i] ** 2);
 }
 
+// Group bins on a logarithmic frequency scale for the display only.
+function displaySpectrum(binCount: number, binHz: number, strength: (bin:number)=>number) {
+  const limit=Math.min(binCount,Math.floor(8000/binHz)+1);
+  return Array.from({length:32},(_,index)=>{
+    const start=Math.floor(limit ** (index/32));
+    const end=Math.min(limit,Math.max(start+1,Math.floor(limit ** ((index+1)/32))));
+    let peak=0;
+    for(let bin=start;bin<end;bin++) peak=Math.max(peak,strength(bin));
+    return peak;
+  });
+}
+
 export function acousticFeatures(raw: Float32Array, sampleRate: number): AcousticCapture {
   if (!Number.isFinite(sampleRate) || sampleRate <= 0 || raw.length / sampleRate < 2.9 || raw.length / sampleRate > 3.1) {
     throw new Error("A three-second acoustic capture is required.");
@@ -108,13 +121,14 @@ export function acousticFeatures(raw: Float32Array, sampleRate: number): Acousti
       clipping_ratio: clipped / raw.length,
       peak_dbfs: peakDb, band_energy: bands, pattern,
     },
+    displayBars: displaySpectrum(energy.length, RATE/FFT_SIZE, bin => quiet ? 0 : Math.max(0, 1 + 10*Math.log10(energy[bin]/energy[strongest])/60)),
     peakDb,
     bands,
     pattern: acousticPatternLabels[pattern],
   };
 }
 
-type Monitor = (points: number[], level: number) => void;
+type Monitor = (points: number[], remainingSeconds: number) => void;
 export async function captureAudio(monitor: Monitor, signal: AbortSignal) {
   if (!navigator.mediaDevices?.getUserMedia || typeof AudioContext === "undefined") return null;
   let stream: MediaStream | undefined;
@@ -132,19 +146,21 @@ export async function captureAudio(monitor: Monitor, signal: AbortSignal) {
     await context.audioWorklet.addModule("/acoustic-worklet.js");
     if (signal.aborted) return null;
     const analyser = context.createAnalyser();
-    analyser.fftSize = 512;
-    const buffer = new Float32Array(analyser.fftSize);
+    analyser.fftSize = 2048;
+    analyser.smoothingTimeConstant = .55;
+    const buffer = new Uint8Array(analyser.frequencyBinCount);
     const source = context.createMediaStreamSource(stream);
     const recorder = new AudioWorkletNode(context, "sitetwin-acoustic", {processorOptions: {seconds: 3}});
     const muted = context.createGain();
     muted.gain.value = 0;
     recorder.connect(muted).connect(context.destination);
     source.connect(analyser).connect(recorder);
+    const clock=context;
+    const started=clock.currentTime;
     const tick = () => {
-      analyser.getFloatTimeDomainData(buffer);
-      const points = Array.from({length: 42}, (_, i) => buffer[Math.floor(i * buffer.length / 42)]);
-      const level = Math.min(1, Math.sqrt(buffer.reduce((sum, point) => sum + point ** 2, 0) / buffer.length) * 5);
-      monitor(points, level);
+      analyser.getByteFrequencyData(buffer);
+      const points=displaySpectrum(buffer.length,clock.sampleRate/analyser.fftSize,bin=>buffer[bin]/255);
+      monitor(points,Math.max(0,3-(clock.currentTime-started)));
       frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);
@@ -171,11 +187,11 @@ export async function captureAudio(monitor: Monitor, signal: AbortSignal) {
   }
 }
 
-export function captureGps(provider = typeof navigator === "undefined" ? undefined : navigator.geolocation): Promise<GPS | null> {
+export function captureGps(provider = typeof navigator === "undefined" ? undefined : navigator.geolocation): Promise<(GPS & {accuracy:number}) | null> {
   if (!provider) return Promise.resolve(null);
   return new Promise((resolve) => provider.getCurrentPosition(
-    ({coords}) => resolve({lat: coords.latitude, lng: coords.longitude}),
+    ({coords}) => resolve({lat: coords.latitude, lng: coords.longitude, accuracy:coords.accuracy}),
     () => resolve(null),
     {enableHighAccuracy: true, timeout: 8000, maximumAge: 0},
-  )).catch(() => null) as Promise<GPS | null>;
+  )).catch(() => null) as Promise<(GPS & {accuracy:number}) | null>;
 }

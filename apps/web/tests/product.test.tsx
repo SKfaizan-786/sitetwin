@@ -1,3 +1,6 @@
+import { choose } from "./select-helper";
+import { Workspace } from "@/components/workspace";
+import { zoneDomain } from "@/components/floor-plan";
 import {cleanup,fireEvent,render,screen,waitFor} from "@testing-library/react";
 import {afterEach,beforeEach,expect,it,vi} from "vitest";
 import {Landing} from "@/components/landing";
@@ -14,7 +17,7 @@ const router=vi.hoisted(()=>({push:vi.fn(),replace:vi.fn(),refresh:vi.fn()}));
 vi.mock("next/navigation",()=>({useRouter:()=>router}));
 vi.mock("@/lib/session",()=>({preferredDemoRole:()=>"manager"}));
 const fetcher=vi.fn<typeof fetch>();
-beforeEach(()=>{vi.clearAllMocks();fetcher.mockReset().mockImplementation(async()=>Response.json({}));vi.stubGlobal("fetch",fetcher);});
+beforeEach(()=>{vi.clearAllMocks();fetcher.mockReset().mockImplementation(async url=>Response.json(String(url).endsWith("/locations")?[]:{}));vi.stubGlobal("fetch",fetcher);});
 afterEach(()=>{cleanup();vi.unstubAllGlobals();});
 function enter(label:string,value:string) {fireEvent.change(screen.getByLabelText(label),{target:{value}});}
 
@@ -41,23 +44,40 @@ it("opens setup after registering the facility",async()=>{
 });
 
 it("posts a starter zone and technician to the facility APIs",async()=>{
+  fetcher.mockImplementation(async url=>Response.json(String(url).endsWith("/members")
+    ? {technicians:[],residents_and_guards:[]} : String(url).endsWith("/locations") ? [] : {}));
+  const share=vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator,"share",{configurable:true,value:share});
   render(<FacilitySetup onTwin={()=>{}}/>);
   fireEvent.click(screen.getByRole("button",{name:"Electrical shaft"}));
   fireEvent.click(screen.getByRole("button",{name:"Add zone"}));
   await screen.findByRole("status");
-  expect(fetcher.mock.calls[0][0]).toBe("/api/backend/facility/zones");
-  expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toEqual({building_code:"Tower-A",floor_code:"2",zone_code:"Electrical-Shaft",label:"Electrical Shaft"});
-  fetcher.mockResolvedValueOnce(Response.json({technicians:[],residents_and_guards:[]}));
+  expect(fetcher.mock.calls[1][0]).toBe("/api/backend/facility/zones");
+  expect(JSON.parse(String(fetcher.mock.calls[1][1]?.body))).toEqual({building_code:"Tower-A",floor_code:"2",zone_code:"Electrical-Shaft",label:"Electrical Shaft"});
   fireEvent.click(screen.getByRole("button",{name:"Continue to technicians"}));
-  await screen.findByText("Technicians Roster (0)");
-  fetcher.mockResolvedValueOnce(Response.json({})).mockResolvedValueOnce(Response.json({technicians:[],residents_and_guards:[]}));
+  await screen.findByText("Technicians (0)");
+  expect(screen.getByRole("heading",{name:"Quick-add a technician"})).toBeTruthy();
   fireEvent.click(screen.getByRole("button",{name:"+ Add technician manually"}));
-  enter("Name","Synthetic Technician");enter("Email","tech@example.com");enter("Trade","hvac_ac");
+  enter("Name","Synthetic Technician");enter("Email","tech@example.com");choose("Trade","HVAC Technician");
   fireEvent.change(screen.getByLabelText(/Initial password/),{target:{value:"synthetic password"}});
   fireEvent.click(screen.getByRole("button",{name:"Create technician account"}));
   await screen.findByRole("status");
-  expect(fetcher.mock.calls[2][0]).toBe("/api/backend/facility/technicians");
-  expect(JSON.parse(String(fetcher.mock.calls[2][1]?.body))).toEqual({trade:"hvac_ac",name:"Synthetic Technician",email:"tech@example.com",password:"synthetic password"});
+  expect(fetcher.mock.calls[4][0]).toBe("/api/backend/facility/technicians");
+  expect(JSON.parse(String(fetcher.mock.calls[4][1]?.body))).toEqual({trade:"hvac_ac",name:"Synthetic Technician",email:"tech@example.com",password:"synthetic password"});
+  expect(share).not.toHaveBeenCalled();
+  expect(screen.queryByLabelText(/Initial password/)).toBeNull();
+  expect(screen.getByRole("button",{name:"Copy sign-in details"})).toBeTruthy();
+  const writeText=vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText}});
+  const tab={opener:null,location:{href:""},close:vi.fn()};
+  const open=vi.spyOn(window,"open").mockReturnValue(tab as unknown as Window);
+  fireEvent.click(screen.getByRole("button",{name:"Share via WhatsApp"}));
+  await screen.findByText(/Details copied. Choose the technician/);
+  expect(writeText.mock.calls[0][0]).toContain("Email: tech@example.com\nTemporary password: synthetic password");
+  expect(tab.location.href).toContain("whatsapp.com");
+  open.mockRestore();
+  Reflect.deleteProperty(navigator,"clipboard");
+  Reflect.deleteProperty(navigator,"share");
 });
 
 it("groups custom rooms by block and floor with live SLA and keyboard selection",()=>{
@@ -85,16 +105,16 @@ it("groups custom rooms by block and floor with live SLA and keyboard selection"
 
 it("encodes the zone, grounded SOP and authenticated job link for WhatsApp",()=>{
   const link=new URL(whatsAppLink({id:"abc",display_code:"WO-ABC",priority:"P1"},
-    {building_code:"A&B",floor_code:"2",zone_code:"shaft"},["SOP-EL-01"],"https://app.example.com"));
+    {building_code:"A&B",floor_code:"2",zone_code:"shaft",label:"Electrical shaft"},"Exposed live parts",["SOP-EL-01"],"https://app.example.com"));
   expect(link.origin).toBe("https://wa.me");
-  expect(link.searchParams.get("text")).toBe("WO-ABC\nZone: A&B / 2 / shaft\nPriority: P1\nSOP: SOP-EL-01\nhttps://app.example.com/jobs/abc");
+  expect(link.searchParams.get("text")).toBe("SiteTwin Maintenance Alert (WO-ABC)\nLocation: Electrical shaft (Level 2 · A&B)\nIssue & Priority: Exposed live parts · Critical (P1)\nSOP Guide: SOP-EL-01\nOpen job: https://app.example.com/jobs/abc");
 });
 
 it.each(["resident","technician"])("joins an existing facility as a %s",async role=>{
   render(<AccountForm register/>);
   fireEvent.click(screen.getByRole("button",{name:"Join a Facility"}));
-  enter("Your name","Sample Member");enter("Facility Join Code","east");enter("Role",role);
-  if(role==="technician") enter("Trade","plumbing");
+  enter("Your name","Sample Member");enter("Facility Join Code","east");choose("Role",role==="resident"?"Resident":"Technician");
+  if(role==="technician") choose("Trade","Plumbing");
   enter("Email","member@example.com");
   fireEvent.change(screen.getByLabelText(/Password/),{target:{value:"synthetic password"}});
   fireEvent.click(screen.getByRole("button",{name:"Join facility"}));
@@ -102,19 +122,22 @@ it.each(["resident","technician"])("joins an existing facility as a %s",async ro
   expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toMatchObject({action:"join",facility_slug:"east",role,...(role==="technician"?{trade:"plumbing"}:{})});
 });
 
-it("shows the join code and live team lists before the manual form",async()=>{
-  fetcher.mockResolvedValueOnce(Response.json({
+it("shows the join code and live team lists alongside the technician form",async()=>{
+  fetcher.mockResolvedValueOnce(Response.json([])).mockResolvedValueOnce(Response.json({
     technicians:[{id:"t",display_name:"Sample Tech",email:"tech@example.com",trade:"plumbing",active:true}],
     residents_and_guards:[{id:"r",name:"Sample Resident",email:"resident@example.com",role:"resident"}],
   }));
   render(<FacilitySetup slug="west-towers" onTwin={()=>{}}/>);
   fireEvent.click(screen.getByRole("button",{name:/Team & Roster/}));
-  expect(await screen.findByText("Technicians Roster (1)")).toBeTruthy();
+  expect(await screen.findByText("Technicians (1)")).toBeTruthy();
   expect(screen.getByText("Residents & Guards (1)")).toBeTruthy();
   expect(screen.getByText("tech@example.com")).toBeTruthy();
+  expect(screen.getByText("Sample Tech").closest("li")?.textContent).toContain("Plumber");
+  expect(screen.queryByText("resident@example.com")).toBeNull();
+  fireEvent.click(screen.getByRole("button",{name:"Residents & Guards (1)"}));
   expect(screen.getByText("resident@example.com")).toBeTruthy();
   expect(screen.getByText("west-towers")).toBeTruthy();
-  expect(screen.queryByText("Create technician account")).toBeNull();
+  expect(screen.queryByRole("button",{name:"Create technician account"})).toBeNull();
 });
 
 
@@ -166,4 +189,52 @@ it.each(["login","register"])("toggles password visibility and opens the demo fr
   fireEvent.click(screen.getByRole("button",{name:/Explore Demo Building Without Account/}));
   await waitFor(()=>expect(router.push).toHaveBeenCalledWith("/workspace"));
   expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toEqual({role:"manager"});
+});
+
+it("groups configured zones and updates the facility breadcrumb on navigation",async()=>{
+  fetcher.mockResolvedValueOnce(Response.json([{...zoneSeeds[0],building_code:"North Block",floor_code:"Floor-2",label:"Pump gallery"},{...zoneSeeds[1],building_code:"South Block",floor_code:"Terrace",label:"Roof tank"}]));
+  render(<Workspace initialRole="manager" initialSetup available={[]} signedIn facilityName="North Campus"/>);
+  const list=(await screen.findByText("Configured Zones (2)")).closest("section")!;
+  expect(list.textContent).toContain("Floor-2Pump gallery");
+  expect(list.textContent).not.toContain("Roof tank");
+  fireEvent.click(screen.getByRole("button",{name:"South Block"}));
+  expect(list.textContent).toContain("TerraceRoof tank");
+  expect(list.textContent).not.toContain("Pump gallery");
+  expect(document.querySelector(".breadcrumb")?.textContent).toBe("North Campus / Facility Setup");
+  fireEvent.click(screen.getByRole("button",{name:"Report Incident"}));
+  expect(document.querySelector(".breadcrumb")?.textContent).toBe("North Campus / Report Incident");
+});
+
+it("maps zone labels to domain icons",()=>{
+  expect([zoneDomain("Panel"),zoneDomain("Pump Room"),zoneDomain("AHU"),zoneDomain("Stairwell")]).toEqual(["electrical","water","hvac","common"]);
+});
+
+it("clears a selected starter chip or manually edited location",()=>{
+  render(<FacilitySetup onTwin={()=>{}}/>);
+  const chip=screen.getByRole("button",{name:"Pump room"});
+  fireEvent.click(chip);
+  expect(chip.getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(chip);
+  expect((screen.getByLabelText("Zone name") as HTMLInputElement).value).toBe("");
+  enter("Floor","4");
+  fireEvent.click(screen.getByRole("button",{name:"Clear"}));
+  expect((screen.getByLabelText("Floor") as HTMLInputElement).value).toBe("");
+});
+
+it("changes a signed-in user's password from the sidebar",async()=>{
+  render(<Workspace initialRole="manager" initialSetup available={[]} signedIn/>);
+  fireEvent.click(screen.getByRole("button",{name:"Change password"}));
+  enter("Current password","temporary fixture");
+  fireEvent.change(screen.getByLabelText(/New password/),{target:{value:"replacement fixture"}});
+  enter("Confirm password","different fixture");
+  fireEvent.click(screen.getByRole("button",{name:"Update password"}));
+  expect(screen.getByRole("alert").textContent).toBe("New password and confirm password do not match.");
+  expect(fetcher).not.toHaveBeenCalledWith("/api/backend/auth/change-password",expect.anything());
+  enter("Confirm password","replacement fixture");
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.click(screen.getByRole("button",{name:"Update password"}));
+  await screen.findByText("Password updated.");
+  const call=fetcher.mock.calls.find(([path])=>path==="/api/backend/auth/change-password");
+  expect(JSON.parse(String(call?.[1]?.body))).toEqual({current_password:"temporary fixture",new_password:"replacement fixture"});
+  expect(screen.getByRole("button",{name:"Done"})).toBeTruthy();
 });

@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import json
 import math
+import unicodedata
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from io import BytesIO
@@ -13,7 +14,7 @@ from uuid import UUID, uuid4
 
 from fastapi import HTTPException, Request
 from PIL import Image, ImageFilter, ImageOps, ImageStat, UnidentifiedImageError
-from pydantic import Field, StringConstraints, model_validator
+from pydantic import Field, StringConstraints, field_validator, model_validator
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
@@ -78,6 +79,18 @@ class ZoneTag(Contract):
 
 
 class ReportFields(ZoneTag):
+    reporter_note: str | None = Field(default=None, max_length=200)
+
+    @field_validator("reporter_note")
+    @classmethod
+    def normalize_note(cls, value: str | None) -> str | None:
+        if not value:
+            return None
+        clean = "".join(
+            " " if unicodedata.category(c) in {"Cc", "Cf", "Cs"} else c for c in value
+        )
+        return " ".join(clean.split()) or None
+
     incident_id: UUID
     submission_id: UUID | None = None
     acoustic_profile: AcousticProfile | None = None
@@ -101,6 +114,7 @@ class JSONReport(ReportFields):
 
 
 class Evidence(Contract):
+    reporter_note: str | None = None
     zone: ZoneTag
     acoustic_profile: AcousticProfile | None
     gps_status: GpsStatus
@@ -163,7 +177,7 @@ async def parse_report(request: Request) -> tuple[ReportFields, bytes | None]:
                 request.headers,
                 bounded_body(request),
                 max_files=1,
-                max_fields=9,
+                max_fields=10,
                 max_part_size=8192,
             ).parse()
             try:
@@ -246,6 +260,8 @@ def prepare(
     use_demo_geofence: bool = True,
 ) -> PreparedReport:
     payload = fields.model_dump(mode="json")
+    if fields.reporter_note is None:
+        payload.pop("reporter_note")  # Preserve request hashes for existing reports.
     if fields.acoustic_profile is not None:
         payload["acoustic_profile"] = fields.acoustic_profile.captured_features()
     payload["photo_sha256"] = hashlib.sha256(raw).hexdigest() if raw else None
@@ -259,6 +275,7 @@ def prepare(
             fields.model_dump(include=set(ZoneTag.model_fields))
         ),
         acoustic_profile=fields.acoustic_profile,
+        reporter_note=fields.reporter_note,
         gps_status=corroborate(fields.gps, settings)
         if use_demo_geofence
         else "unavailable",
