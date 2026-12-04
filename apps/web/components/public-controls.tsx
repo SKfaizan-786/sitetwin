@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useState, type MouseEventHandler } from "react";
 import { Building2, type LucideIcon } from "lucide-react";
 import type { Role } from "@/lib/contracts";
 
@@ -10,8 +10,8 @@ export function BadgeIcon({ icon: Icon }: { icon: LucideIcon }) {
   return <span className="badge-icon" aria-hidden="true"><Icon size={19} strokeWidth={1.5}/></span>;
 }
 
-export function Wordmark() {
-  return <Link className="wordmark" href="/"><BadgeIcon icon={Building2}/>SiteTwin</Link>;
+export function Wordmark({onClick}: {onClick?: MouseEventHandler<HTMLAnchorElement>}) {
+  return <Link className="wordmark" href="/" onClick={onClick}><BadgeIcon icon={Building2}/>SiteTwin</Link>;
 }
 
 export function useDemoEntry(role?: Role) {

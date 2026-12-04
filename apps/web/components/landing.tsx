@@ -26,7 +26,7 @@ function BuildingDrawing({incident}: {incident: boolean}) {
 
 
 const personas = [
-  {name: "Residents & Guards", icon: Smartphone, title: "Report a fault from your phone", body: "Capture a photo or sound sample, pick the nearest zone, and submit the incident to your facility team."},
+  {name: "Residents & Guards", icon: Smartphone, title: "Report a fault from your phone", body: "Capture a photo (plus an optional 3-second sound sample), pick the nearest zone, and submit the incident to your facility team."},
   {name: "Facility Managers", icon: Building2, title: "Coordinate the response across floors", body: "Report incidents, review evidence, configure blocks and teams, and track SLAs across floors."},
   {name: "Technicians", icon: Wrench, title: "Take an assigned repair into the field", body: "Open the work order, check the cited SOP and zone, and acknowledge the job."},
 ];
@@ -67,7 +67,12 @@ export function Landing({demoRole}: {demoRole?: Role}) {
   const demo = useDemoEntry(demoRole);
   const [incident, setIncident] = useState(false);
   return <main className="public-shell">
-    <header className="public-nav"><Wordmark/>
+    <header className="public-nav"><Wordmark onClick={event => {
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      event.preventDefault();
+      const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      window.scrollTo({top: 0, behavior: reducedMotion ? "instant" : "smooth"});
+    }}/>
       <nav aria-label="Page sections"><a href="#how-it-works">How It Works</a><a href="#domains">Domains</a><a href="#judge-quickstart">Judge Quickstart</a></nav>
       <div className="nav-actions"><Link className="button button-ghost" href="/login">Sign In</Link>
         <button className="button button-primary" {...demo.buttonProps}>Launch Live Demo</button></div>

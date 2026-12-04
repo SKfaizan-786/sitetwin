@@ -6,12 +6,21 @@ from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 import jwt
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    HTTPException,
+    Request,
+    Response,
+)
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, EmailStr, StringConstraints
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from sitetwin_api.account_security import INVALID_OTP, MAX_OTP_ATTEMPTS, AccountSecurity
 from sitetwin_api.auth import (
     SESSION_AUDIENCE,
     SESSION_ISSUER,
@@ -23,11 +32,12 @@ from sitetwin_api.auth import (
     user_principal,
 )
 from sitetwin_api.intake import Code, ZoneTag
+from sitetwin_api.notifications import EmailNotifier
 from sitetwin_api.repository import MissingRecord, Repository, utc
 from sitetwin_api.settings import Principal, Role, Settings
 from sitetwin_api.views import ZoneView
 from sitetwin_contracts.mcp import Domain
-from sitetwin_facility_db.models import Facility, Technician, User, Zone
+from sitetwin_facility_db.models import Facility, PendingSignup, Technician, User, Zone
 
 Manager = Annotated[Principal, Depends(allow("manager"))]
 Authenticated = Annotated[Principal, Depends(authenticated)]
@@ -61,22 +71,45 @@ class ChangePasswordInput(AccountInput):
     new_password: Password
 
 
-class RegisterInput(AccountInput):
+class RegisterDetails(AccountInput):
     name: Label
-    email: EmailStr
-    password: Password
     facility_name: Label
     facility_slug: Slug
     address_label: Label
 
 
-class JoinInput(AccountInput):
-    name: Label
+class RegisterInput(RegisterDetails):
     email: EmailStr
     password: Password
+
+
+class JoinDetails(AccountInput):
+    name: Label
     facility_slug: Slug
     role: Literal["resident", "guard", "technician"]
     trade: Domain | None = None
+
+
+class JoinInput(JoinDetails):
+    email: EmailStr
+    password: Password
+
+
+class ForgotPasswordInput(AccountInput):
+    email: EmailStr
+
+
+class ResetPasswordInput(AccountInput):
+    token: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{43}$")]
+    new_password: Password
+
+
+class SignupChallenge(AccountInput):
+    signup_id: UUID
+
+
+class VerifyOtpInput(SignupChallenge):
+    code: Annotated[str, StringConstraints(pattern=r"^[0-9]{6}$")]
 
 
 class TechnicianInput(AccountInput):
@@ -178,6 +211,7 @@ def issue_session(
             "sub": str(user.id),
             "iss": SESSION_ISSUER,
             "aud": SESSION_AUDIENCE,
+            "ver": user.session_version,
             "iat": now,
             "exp": now + timedelta(seconds=SESSION_SECONDS),
         },
@@ -190,9 +224,62 @@ def issue_session(
     )
 
 
-def account_routes(repo: Repository, settings: Settings) -> APIRouter:
+async def create_account(
+    session: AsyncSession,
+    body: RegisterDetails | JoinDetails,
+    email: str,
+    password_hash: str,
+) -> tuple[User, Facility]:
+    if isinstance(body, RegisterDetails):
+        facility = Facility(
+            id=uuid4(),
+            name=body.facility_name,
+            slug=body.facility_slug,
+            address_label=body.address_label,
+        )
+        session.add(facility)
+        await session.flush()
+        role, trade = "manager", None
+    else:
+        facility = await session.scalar(
+            select(Facility).where(Facility.slug == body.facility_slug)
+        )
+        if facility is None:
+            raise HTTPException(404, "Unknown facility join code")
+        role, trade = body.role, body.trade
+    user = User(
+        id=uuid4(),
+        facility_id=facility.id,
+        name=body.name,
+        email=email,
+        role=role,
+        password_hash=password_hash,
+    )
+    if trade is not None:
+        tech = Technician(
+            id=uuid4(),
+            facility_id=facility.id,
+            display_name=user.name,
+            email=email,
+            trade=trade,
+        )
+        session.add(tech)
+        await session.flush()
+        user.technician_id = tech.id
+    session.add(user)
+    return user, facility
+
+
+def account_routes(
+    repo: Repository, settings: Settings, notifier: EmailNotifier
+) -> APIRouter:
     router = APIRouter(prefix="/api/v1")
     limiter = ReportRateLimiter(settings, credentials=True)
+    recovery_limiter = ReportRateLimiter(settings, credentials=True)
+    otp_limiter = ReportRateLimiter(settings, credentials=True)
+    security = AccountSecurity(
+        repo, notifier, settings.session_secret.get_secret_value()
+    )
     password_slots = asyncio.Semaphore(4)
 
     def signing_key() -> str:
@@ -208,76 +295,151 @@ def account_routes(repo: Repository, settings: Settings) -> APIRouter:
         salt = token_bytes(16)
         return f"scrypt-v1:{salt.hex()}:{(await derive(password, salt)).hex()}"
 
-    @router.post("/auth/register", tags=["Auth"], status_code=201)
-    async def register(
-        body: RegisterInput, request: Request, response: Response
-    ) -> SessionView:
+    async def signup(
+        body: RegisterInput | JoinInput, request: Request, response: Response
+    ) -> SessionView | SignupChallenge:
         limiter.check(request)
         key = signing_key()
-        facility = Facility(
-            id=uuid4(),
-            name=body.facility_name,
-            slug=body.facility_slug,
-            address_label=body.address_label,
-        )
-        user = User(
-            id=uuid4(),
-            name=body.name,
-            email=body.email.casefold(),
-            facility_id=facility.id,
-            role="manager",
-            password_hash=await hash_password(body.password),
-        )
+        registering = isinstance(body, RegisterInput)
+        if not registering and (body.role == "technician") != (body.trade is not None):
+            raise HTTPException(422, "Select a trade only for a technician")
+        email = body.email.casefold()
+        password_hash = await hash_password(body.password)
+        if settings.require_email_verification:
+            async with repo.sessions() as session:
+                facility_id = await session.scalar(
+                    select(Facility.id).where(Facility.slug == body.facility_slug)
+                )
+            if registering and facility_id is not None:
+                raise HTTPException(409, "Email or facility slug is already in use")
+            if not registering and facility_id is None:
+                raise HTTPException(404, "Unknown facility join code")
+            pending = await security.start_signup(
+                email,
+                "register" if registering else "join",
+                body.model_dump(mode="json", exclude={"email", "password"}),
+                password_hash,
+            )
+            response.status_code = 202
+            response.headers["Cache-Control"] = "no-store"
+            return SignupChallenge(signup_id=pending.id)
+
         try:
             async with repo.sessions.begin() as session:
-                session.add(facility)
-                await session.flush()
-                session.add(user)
+                user, facility = await create_account(
+                    session, body, email, password_hash
+                )
         except IntegrityError:
             raise HTTPException(
                 409, "Email or facility slug is already in use"
             ) from None
         return issue_session(key, user, facility, response)
 
-    @router.post("/auth/join", tags=["Auth"], status_code=201)
+    @router.post(
+        "/auth/register",
+        tags=["Auth"],
+        status_code=201,
+        responses={202: {"model": SignupChallenge}},
+    )
+    async def register(
+        body: RegisterInput, request: Request, response: Response
+    ) -> SessionView | SignupChallenge:
+        return await signup(body, request, response)
+
+    @router.post(
+        "/auth/join",
+        tags=["Auth"],
+        status_code=201,
+        responses={202: {"model": SignupChallenge}},
+    )
     async def join(
         body: JoinInput, request: Request, response: Response
+    ) -> SessionView | SignupChallenge:
+        return await signup(body, request, response)
+
+    @router.post("/auth/request-otp", tags=["Auth"], status_code=204)
+    async def request_otp(body: SignupChallenge, request: Request) -> Response:
+        otp_limiter.check(request)
+        await security.resend_otp(body.signup_id)
+        return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+    @router.post("/auth/verify-otp", tags=["Auth"])
+    async def verify_otp(
+        body: VerifyOtpInput, request: Request, response: Response
     ) -> SessionView:
-        limiter.check(request)
+        otp_limiter.check(request)
         key = signing_key()
-        if (body.role == "technician") != (body.trade is not None):
-            raise HTTPException(422, "Select a trade only for a technician")
-        password_hash = await hash_password(body.password)
         try:
-            async with repo.sessions.begin() as session:
-                facility = await session.scalar(
-                    select(Facility).where(Facility.slug == body.facility_slug)
+            async with repo.write() as session:
+                pending = await session.get(
+                    PendingSignup, body.signup_id, with_for_update=True
                 )
-                if facility is None:
-                    raise HTTPException(404, "Unknown facility join code")
-                user = User(
-                    id=uuid4(),
-                    facility_id=facility.id,
-                    name=body.name,
-                    email=body.email.casefold(),
-                    role=body.role,
-                    password_hash=password_hash,
+                if (
+                    pending is None
+                    or utc(pending.otp_expires_at) <= await repo.now(session)
+                    or pending.attempts >= MAX_OTP_ATTEMPTS
+                ):
+                    raise HTTPException(400, INVALID_OTP)
+                matches = compare_digest(
+                    pending.otp_hash, security.otp_digest(pending.id, body.code)
                 )
-                if body.trade is not None:
-                    tech = Technician(
-                        id=uuid4(),
-                        facility_id=facility.id,
-                        display_name=body.name,
-                        email=user.email,
-                        trade=body.trade,
+                if matches:
+                    details_type = (
+                        RegisterDetails if pending.kind == "register" else JoinDetails
                     )
-                    session.add(tech)
-                    await session.flush()
-                    user.technician_id = tech.id
-                session.add(user)
+                    user, facility = await create_account(
+                        session,
+                        details_type.model_validate(pending.details),
+                        pending.email,
+                        pending.password_hash,
+                    )
+                    await session.delete(pending)
+                else:
+                    pending.attempts += 1
         except IntegrityError:
-            raise HTTPException(409, "Email is already in use") from None
+            raise HTTPException(
+                409, "Email or facility slug is already in use"
+            ) from None
+        if not matches:
+            raise HTTPException(400, INVALID_OTP)
         return issue_session(key, user, facility, response)
+
+    @router.post("/auth/forgot-password", tags=["Auth"])
+    async def forgot_password(
+        body: ForgotPasswordInput,
+        request: Request,
+        response: Response,
+        background: BackgroundTasks,
+    ) -> dict[str, str]:
+        try:
+            recovery_limiter.check(request)
+        except HTTPException:
+            pass  # Throttled requests receive the same response without queuing a send.
+        else:
+            background.add_task(security.send_reset, body.email.casefold())
+        response.headers["Cache-Control"] = "no-store"
+        return {
+            "message": "If an account exists for that email, we'll send a reset link."
+        }
+
+    @router.post("/auth/reset-password", tags=["Auth"], status_code=204)
+    async def reset_password(body: ResetPasswordInput, request: Request) -> Response:
+        recovery_limiter.check(request)
+        digest = security.reset_digest(body.token)
+        async with repo.write() as session:
+            user = await session.scalar(
+                select(User).where(User.reset_token_hash == digest).with_for_update()
+            )
+            if (
+                user is None
+                or user.reset_expires_at is None
+                or utc(user.reset_expires_at) <= await repo.now(session)
+            ):
+                raise HTTPException(400, "Invalid or expired reset link")
+            user.password_hash = await hash_password(body.new_password)
+            user.reset_token_hash = user.reset_expires_at = None
+            user.session_version += 1
+        return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
     @router.post("/auth/login", tags=["Auth"])
     async def login(
@@ -332,6 +494,7 @@ def account_routes(repo: Repository, settings: Settings) -> APIRouter:
             ):
                 raise HTTPException(400, "Current password is incorrect")
             user.password_hash = await hash_password(body.new_password)
+            user.reset_token_hash = user.reset_expires_at = None
         return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
     @router.get("/auth/me", tags=["Auth"])

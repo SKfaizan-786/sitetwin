@@ -38,8 +38,15 @@ class Settings(BaseModel):
     mcp_auth_token: SecretStr
     session_secret: SecretStr
     auth_tokens: dict[SecretStr, Principal]
+    require_email_verification: bool = False
+    email_provider: Literal["auto", "resend", "smtp", "dry_run"] = "auto"
     resend_api_key: SecretStr | None = None
     resend_from_email: str = ""
+    smtp_host: str = ""
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_user: str = ""
+    smtp_password: SecretStr | None = None
+    smtp_from_email: str = ""
     app_base_url: HttpUrl = HttpUrl("http://localhost:3000")
     web_origins: list[str] = ["http://localhost:3000"]
     forwarded_allow_ips: frozenset[IPvAnyAddress] = frozenset()
@@ -64,8 +71,6 @@ class Settings(BaseModel):
             or any(not key.get_secret_value().strip() for key in self.auth_tokens)
         ):
             raise ValueError("Authentication secrets must be nonempty")
-        if self.resend_api_key and not self.resend_from_email.strip():
-            raise ValueError("RESEND_FROM_EMAIL is required when Resend is configured")
         if (
             self.app_base_url.username
             or self.app_base_url.query

@@ -118,7 +118,7 @@ def create_app(
     app = FastAPI(title="SiteTwin API", version="1.0.0", lifespan=lifespan)
     app.state.settings = settings
     app.state.repo = pipeline.repo
-    app.include_router(account_routes(pipeline.repo, settings))
+    app.include_router(account_routes(pipeline.repo, settings, notifier))
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.web_origins,

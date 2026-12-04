@@ -6,6 +6,8 @@ import {afterEach,beforeEach,expect,it,vi} from "vitest";
 import {Landing} from "@/components/landing";
 import Register from "@/app/register/page";
 import Login from "@/app/login/page";
+import ForgotPassword from "@/app/forgot-password/page";
+import ResetPassword from "@/app/reset-password/page";
 import {AccountForm} from "@/components/account-form";
 import {FacilitySetup} from "@/components/facility-setup";
 import {CustomPlan} from "@/components/floor-plan";
@@ -30,17 +32,87 @@ it("links both account routes and starts a manager demo in one click",async()=>{
   expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toEqual({role:"manager"});
 });
 
+it("shows the optional sound sample and scrolls to the top from the navbar wordmark",()=>{
+  const scrollTo = vi.fn();
+  vi.stubGlobal("scrollTo", scrollTo);
+  render(<Landing demoRole="manager"/>);
+  expect(screen.getByRole("tabpanel").textContent).toContain(
+    "Capture a photo (plus an optional 3-second sound sample), pick the nearest zone, and submit the incident to your facility team.",
+  );
+  fireEvent.click(screen.getAllByRole("link", {name:"SiteTwin"})[0]);
+  expect(scrollTo).toHaveBeenCalledWith({top:0, behavior:"smooth"});
+});
+
 it("opens setup after registering the facility",async()=>{
   render(<AccountForm register/>);
   enter("Your name","Synthetic Manager");enter("Facility name","West Complex");
   expect(document.querySelectorAll("input[required]")).toHaveLength(4);
   expect(screen.getByText(/Add an address label/).closest("details")?.open).toBe(false);
+  expect(screen.getByPlaceholderText("e.g., Block A, Salt Lake, Kolkata")).toBeTruthy();
   const preview = screen.getByText(/^west-complex-[0-9a-f]{8}$/).textContent;
   enter("Work email","manager@example.com");
   fireEvent.change(screen.getByLabelText(/Password/),{target:{value:"synthetic password"}});
   fireEvent.click(screen.getByRole("button",{name:"Create Your Facility Account"}));
   await waitFor(()=>expect(router.replace).toHaveBeenCalledWith("/setup"));
   expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toMatchObject({facility_slug:preview,address_label:"West Complex"});
+});
+
+it("links password recovery from the login form and submits a generic reset request",async()=>{
+  const login = render(await Login({searchParams:Promise.resolve({})}));
+  const link = screen.getByRole("link", {name:"Forgot password?"});
+  expect(link.getAttribute("href")).toBe("/forgot-password");
+  expect(link.parentElement?.contains(screen.getByText("Password", {selector:"label"}))).toBe(true);
+  login.unmount();
+
+  render(<ForgotPassword/>);
+  expect(screen.getByRole("heading", {name:"Forgot your password?"}).closest("main")?.classList.contains("auth-shell")).toBe(true);
+  enter("Email", "manager@example.com");
+  fireEvent.click(screen.getByRole("button", {name:"Send reset link"}));
+  expect((await screen.findByRole("status")).textContent).toMatch(/If an account exists/);
+  expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toEqual({action:"forgot-password", email:"manager@example.com"});
+});
+
+it("checks confirmation and sends the reset token with the new password",async()=>{
+  const token = "A".repeat(43);
+  render(await ResetPassword({searchParams:Promise.resolve({token})}));
+  expect(screen.getByRole("heading", {name:"Reset your password"}).closest("main")?.classList.contains("auth-shell")).toBe(true);
+  enter("New password", "synthetic new password");
+  enter("Confirm new password", "a mismatched password");
+  fireEvent.click(screen.getByRole("button", {name:"Update password"}));
+  expect(screen.getByRole("alert").textContent).toContain("Passwords do not match");
+  expect(fetcher).not.toHaveBeenCalled();
+  enter("Confirm new password", "synthetic new password");
+  fireEvent.click(screen.getByRole("button", {name:"Update password"}));
+  expect((await screen.findByRole("status")).textContent).toMatch(/Password updated/);
+  expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toEqual({action:"reset-password", token, new_password:"synthetic new password"});
+  expect(screen.getByRole("link", {name:"Back to sign in"}).getAttribute("href")).toBe("/login");
+});
+
+it("offers a new reset link when the token is absent",async()=>{
+  render(await ResetPassword({searchParams:Promise.resolve({})}));
+  expect(screen.getByRole("alert").textContent).toMatch(/missing or invalid/);
+  expect(screen.getByRole("link", {name:"Request a new reset link"}).getAttribute("href")).toBe("/forgot-password");
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
+it("waits for the signup OTP before opening facility setup",async()=>{
+  fetcher.mockResolvedValueOnce(Response.json({signup_id:"synthetic-signup"}, {status:202}));
+  render(<AccountForm register/>);
+  enter("Your name", "Synthetic Manager");
+  enter("Facility name", "West Complex");
+  enter("Work email", "manager@example.com");
+  enter("Password", "synthetic password");
+  fireEvent.click(screen.getByRole("button", {name:"Create Your Facility Account"}));
+  await screen.findByRole("heading", {name:"Verify your email"});
+  expect(router.replace).not.toHaveBeenCalled();
+  expect(screen.queryByLabelText("Password")).toBeNull();
+  fireEvent.click(screen.getByRole("button", {name:"Resend code"}));
+  await screen.findByRole("status");
+  expect(JSON.parse(String(fetcher.mock.calls[1][1]?.body))).toEqual({action:"request-otp", signup_id:"synthetic-signup"});
+  enter("Verification code", "012345");
+  fireEvent.click(screen.getByRole("button", {name:"Verify email"}));
+  await waitFor(()=>expect(router.replace).toHaveBeenCalledWith("/setup"));
+  expect(JSON.parse(String(fetcher.mock.calls[2][1]?.body))).toEqual({action:"verify-otp", signup_id:"synthetic-signup", code:"012345"});
 });
 
 it("posts a starter zone and technician to the facility APIs",async()=>{

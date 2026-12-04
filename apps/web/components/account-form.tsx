@@ -3,12 +3,14 @@
 import { SelectField } from "./ui/select-field";
 
 import Link from "next/link";
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowRight, Check, Eye, EyeOff, Layers3 } from "lucide-react";
+import { ArrowRight, Eye, EyeOff } from "lucide-react";
+import { postAccount } from "@/lib/account-client";
 import type { Role } from "@/lib/contracts";
 import { Button } from "./ui/button";
-import { BadgeIcon, useDemoEntry, Wordmark } from "./public-controls";
+import { AuthLayout } from "./auth-layout";
+import { BadgeIcon, useDemoEntry } from "./public-controls";
 
 function generatedSlug(name: string, suffix: string) {
   const base = name.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase()
@@ -30,7 +32,7 @@ function FacilityFields() {
       : <><input type="hidden" name="facility_slug" value={slug}/>{slug && <div className="slug-preview">Join code <code>{slug}</code>
         <button type="button" onClick={() => setEditing(true)}>Edit</button></div>}</>}
     <details className="optional-address"><summary>Add an address label (optional)</summary>
-      <label>Address label<input name="address_label" maxLength={160}/></label></details>
+      <label>Address label<input name="address_label" maxLength={160} placeholder="e.g., Block A, Salt Lake, Kolkata"/></label></details>
   </>;
 }
 
@@ -43,19 +45,47 @@ export function AccountForm({register = false, destination="/workspace", demoRol
   const router = useRouter();
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState("");
+  const [verification,setVerification] = useState<{id:string; email:string} | null>(null);
+  const [notice,setNotice] = useState("");
+  const codeInput = useRef<HTMLInputElement>(null);
   const demo = useDemoEntry(demoRole);
   const locked = busy || demo.busy;
+  useEffect(() => { if (verification) codeInput.current?.focus(); }, [verification]);
+
+  async function resend() {
+    if (locked || !verification) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await postAccount("request-otp", {signup_id: verification.id});
+      if (codeInput.current) codeInput.current.value = "";
+      setNotice("A new code was requested. Check your inbox.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not request another code.");
+    } finally {
+      setBusy(false);
+    }
+  }
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (locked) return;
     setBusy(true);
     setError("");
     const fields = Object.fromEntries(new FormData(event.currentTarget));
-    if (register && !join) fields.address_label = String(fields.address_label || "").trim() || fields.facility_name;
+    if (register && !join && !verification) fields.address_label = String(fields.address_label || "").trim() || fields.facility_name;
     try {
-      const reply = await fetch("/api/session", {method:"POST", headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({...fields, action:join ? "join" : register ? "register" : "login"})});
-      if (!reply.ok) throw new Error((await reply.json()).detail);
+      if (verification) {
+        await postAccount("verify-otp", {signup_id: verification.id, code: fields.code});
+      } else {
+        const reply = await postAccount(join ? "join" : register ? "register" : "login", fields);
+        if (register && reply.status === 202) {
+          const {signup_id} = await reply.json();
+          setVerification({id: signup_id, email: String(fields.email)});
+          setBusy(false);
+          return;
+        }
+      }
       router.replace(register && !join ? "/setup" : destination);
       router.refresh();
     } catch(err) {
@@ -63,13 +93,22 @@ export function AccountForm({register = false, destination="/workspace", demoRol
       setBusy(false);
     }
   }
-  return <main className="auth-shell">
-    <aside className="auth-story"><Wordmark/><div className="story-copy"><h2>Turn every smartphone into a zero-cost facility sensor</h2>
-      <ul>{["SOP-grounded AI triage","Standalone MCP dispatch","Autonomous SLA escalation"].map(text =>
-        <li key={text}><BadgeIcon icon={Check}/>{text}</li>)}</ul></div>
-      <div className="twin-preview"><BadgeIcon icon={Layers3}/> Digital Twin <span>Preview</span></div>
-    </aside>
-    <section className="auth-content"><div className="auth-mobile-brand"><Wordmark/></div>
+  return <AuthLayout>
+    {verification ? <form key="verification" className="intake-form auth-verify" onSubmit={submit}>
+      <h1>Verify your email</h1>
+      <p>Enter the 6-digit code sent to <strong>{verification.email}</strong>.</p>
+      <label>Verification code<input ref={codeInput} name="code" autoComplete="one-time-code" inputMode="numeric"
+        pattern="[0-9]{6}" maxLength={6} required/></label>
+      {error && <p role="alert" className="error">{error}</p>}
+      {notice && <p role="status">{notice}</p>}
+      <Button type="submit" disabled={locked}>Verify email</Button>
+      <div className="auth-link-row">
+        <button type="button" className="account-link" disabled={locked} onClick={resend}>Resend code</button>
+        <button type="button" className="account-link" disabled={locked} onClick={() => {
+          setVerification(null); setNotice(""); setError("");
+        }}>Start over</button>
+      </div>
+    </form> :
       <form className="intake-form" onSubmit={submit}><h1>{join ? "Join your facility" : register ? "Create your facility" : "Sign in"}</h1>
         {register && <div className="floor-filters">{["Create a Facility (Manager)", "Join a Facility"].map((label,i) =>
           <button type="button" key={label} disabled={locked} aria-pressed={join === Boolean(i)} onClick={() => {setJoin(Boolean(i));setError("");}}>{label}</button>)}</div>}
@@ -78,7 +117,9 @@ export function AccountForm({register = false, destination="/workspace", demoRol
             <label>Role<SelectField label="Role" name="role" value={role} onValueChange={value=>setRole(value)}><option value="resident">Resident</option><option value="guard">Guard</option><option value="technician">Technician</option></SelectField></label>
             {role === "technician" && <label>Trade<SelectField label="Trade" name="trade"><option value="electrical_motor">Electrical / motor</option><option value="plumbing">Plumbing</option><option value="hvac_ac">HVAC / AC</option><option value="civil_safety">Civil safety</option></SelectField></label>}</> : <FacilityFields/>}</>}
         <label>{register && !join ? "Work email" : "Email"}<input required type="email" autoComplete="username" name="email"/></label>
-        <div><label htmlFor="account-password">Password</label><div className="password-field"><input id="account-password" required type={visible ? "text" : "password"} name="password"
+        <div><div className="auth-link-row"><label htmlFor="account-password">Password</label>
+          {!register && <Link className="account-link" href="/forgot-password">Forgot password?</Link>}</div>
+          <div className="password-field"><input id="account-password" required type={visible ? "text" : "password"} name="password"
           autoComplete={register ? "new-password" : "current-password"} minLength={register ? 12 : 1} maxLength={256} aria-describedby={register ? "password-hint" : undefined}/>
           <button type="button" aria-label={visible ? "Hide password" : "Show password"} onClick={() => setVisible(!visible)}><BadgeIcon icon={visible ? EyeOff : Eye}/></button></div>
           {register && <small id="password-hint">At least 12 characters</small>}</div>
@@ -88,6 +129,6 @@ export function AccountForm({register = false, destination="/workspace", demoRol
         <button className="button button-outline" {...demo.buttonProps} disabled={busy || demo.buttonProps.disabled}>Explore Demo Building Without Account <ArrowRight size={16} strokeWidth={1.5}/></button>
         {demo.message && <small role="status">{demo.message}</small>}
         <Link className="account-link" href={register ? "/login" : "/register"}>{register ? "Already registered? Sign in" : "Create a facility account"}</Link>
-      </form></section>
-  </main>;
+      </form>}
+  </AuthLayout>;
 }

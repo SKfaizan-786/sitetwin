@@ -47,6 +47,10 @@ Set a random `SESSION_SECRET` of at least 32 bytes to enable account sign-in. Re
 | --- | --- | --- |
 | `POST /api/v1/auth/register` | Public | Send `name`, `email`, `password`, `facility_name`, `facility_slug`, and `address_label`. Creates the facility and its manager atomically. |
 | `POST /api/v1/auth/login` | Public | Send `email` and `password` for a session. |
+| `POST /api/v1/auth/forgot-password` | Public | Send `email`. Valid email submissions receive the same 200 response. A registered address can receive a reset link valid for 15 minutes. |
+| `POST /api/v1/auth/reset-password` | Public | Send `token` and `new_password`. Success returns 204 and invalidates the reset link and all existing sessions for that account. |
+| `POST /api/v1/auth/request-otp` | Public | Send `signup_id` from a pending registration to request a replacement code. Success returns 204. |
+| `POST /api/v1/auth/verify-otp` | Public | Send `signup_id` and the six-digit `code`. Activates the signup and returns the account session. |
 | `GET /api/v1/auth/me` | Bearer token | Returns the current principal with facility information. |
 | `GET /api/v1/facility` | Bearer token | Returns the caller's facility. |
 | `POST /api/v1/facility/zones` | Manager | Send `building_code`, `floor_code`, `zone_code`, and `label`. Optionally provide `svg_element_id`. |
@@ -55,9 +59,16 @@ Set a random `SESSION_SECRET` of at least 32 bytes to enable account sign-in. Re
 
 ## Email notifications
 
-Set `RESEND_API_KEY`, `RESEND_FROM_EMAIL` from a verified sending domain, and `APP_BASE_URL` to the web workspace URL. Without an API key, the worker captures up to 100 recent messages in memory for dry runs. Assignment emails go to the assigned technician, and P1 SLA escalation emails go to managers of the affected facility. Legacy roster entries can have no email address.
+Set `APP_BASE_URL` to the public web origin used in account recovery links. `EMAIL_PROVIDER=auto` prefers configured Resend and tries SMTP if Resend is unavailable or rejects the send. Use `resend` or `smtp` to select one provider, or `dry_run` to disable delivery.
 
-MCP queues each notification with its assignment or escalation. The API worker processes the queue separately with the configured polling interval. The `notification.email` trace records counts for `accepted`, `failed`, `dry_run`, or `no_recipient`. Resend acceptance indicates that the provider received the send request. A failed send is recorded as a completed attempt, and order and escalation state remain durable. [Resend send endpoint](https://resend.com/docs/api-reference/emails/send-email)
+- For Resend, supply `RESEND_API_KEY` and `RESEND_FROM_EMAIL` from a verified sending domain.
+- For SMTP, set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, and `SMTP_FROM_EMAIL`. Port 465 uses implicit TLS. Other ports require STARTTLS, including the default port 587. A Gmail sender can use its mailbox address and a Google App Password. The hosting environment needs outbound access to the configured SMTP port.
+
+`REQUIRE_EMAIL_VERIFICATION=false` allows immediate signup by default. Enable verification after testing the selected mail provider. With verification enabled, `/auth/register` and `/auth/join` return 202 with a `signup_id`. Codes expire after 10 minutes. Each signup permits five incorrect guesses and up to three sends spaced at least one minute apart. A replacement invalidates the previous code. The signup expires after 30 minutes.
+
+Recovery and verification logs omit recipients, links, codes, and message content. For assignment and escalation dry runs, the worker captures up to 100 recent messages in process memory. Assignment emails go to the assigned technician, and P1 SLA escalation emails go to managers of the affected facility. Legacy roster entries can have no email address.
+
+MCP queues each notification with its assignment or escalation. The API worker processes the queue separately with the configured polling interval. The `notification.email` trace records counts for `accepted`, `failed`, `dry_run`, or `no_recipient`. Acceptance indicates that the configured provider accepted the send request. A failed send is recorded as a completed attempt, and order and escalation state remain durable. [Resend send endpoint](https://resend.com/docs/api-reference/emails/send-email)
 
 ## Endpoints
 

@@ -1,6 +1,11 @@
 import asyncio
+import logging
 import re
+import smtplib
+import ssl
 from collections import Counter, deque
+from email.message import EmailMessage
+from hashlib import sha256
 from typing import Literal
 from uuid import UUID
 
@@ -21,30 +26,63 @@ from sitetwin_facility_db.models import (
 )
 
 Delivery = Literal["accepted", "failed", "dry_run"]
+logger = logging.getLogger(__name__)
 
 
 class EmailNotifier:
     def __init__(
         self, settings: Settings, *, transport: httpx.AsyncBaseTransport | None = None
     ) -> None:
-        self.api_key = settings.resend_api_key
-        self.sender = settings.resend_from_email
+        self.settings = settings
         self.workspace_url = str(settings.app_base_url)
         self.transport = transport
         self.dry_run: deque[dict] = deque(maxlen=100)
 
     async def send(
-        self, recipient: str, subject: str, message: str, key: str
+        self,
+        recipient: str,
+        subject: str,
+        message: str,
+        key: str,
+        *,
+        sensitive: bool = False,
     ) -> Delivery:
-        payload = {
-            "from": self.sender,
-            "to": [recipient],
-            "subject": subject,
-            "text": message,
-        }
-        if not self.api_key:
-            self.dry_run.append(payload)
-            return "dry_run"
+        settings = self.settings
+        resend = (
+            settings.email_provider in ("auto", "resend")
+            and bool(settings.resend_api_key)
+            and settings.resend_from_email.strip()
+        )
+        smtp = (
+            settings.email_provider in ("auto", "smtp")
+            and settings.smtp_host.strip()
+            and settings.smtp_from_email.strip()
+            and bool(settings.smtp_user) == bool(settings.smtp_password)
+        )
+        if resend and await self._resend(recipient, subject, message, key):
+            return "accepted"
+        if smtp and await self._smtp(recipient, subject, message, key):
+            return "accepted"
+        if sensitive:
+            logger.info(
+                "Account email %s", "delivery failed" if resend or smtp else "dry run"
+            )
+        elif not (resend or smtp):
+            self.dry_run.append(
+                {
+                    "to": [recipient],
+                    "subject": subject,
+                    "text": message,
+                    "from": settings.resend_from_email,
+                }
+            )
+        return "failed" if resend or smtp else "dry_run"
+
+    async def _resend(
+        self, recipient: str, subject: str, message: str, key: str
+    ) -> bool:
+        settings = self.settings
+        assert settings.resend_api_key is not None
         try:
             async with (
                 asyncio.timeout(5),
@@ -56,17 +94,53 @@ class EmailNotifier:
                 response = await client.post(
                     "https://api.resend.com/emails",
                     headers={
-                        "Authorization": f"Bearer {self.api_key.get_secret_value()}",
+                        "Authorization": f"Bearer {settings.resend_api_key.get_secret_value()}",
                         "Idempotency-Key": key,
                     },
-                    json=payload,
+                    json={
+                        "from": settings.resend_from_email,
+                        "to": [recipient],
+                        "subject": subject,
+                        "text": message,
+                    },
                 )
-                return "accepted" if response.is_success else "failed"
+                return response.is_success
         except (httpx.HTTPError, TimeoutError):
-            return "failed"
+            return False
+
+    async def _smtp(self, recipient: str, subject: str, text: str, key: str) -> bool:
+        try:
+            async with asyncio.timeout(7):
+                await asyncio.to_thread(self._send_smtp, recipient, subject, text, key)
+                return True
+        except (OSError, ValueError):
+            return False
+
+    def _send_smtp(self, recipient: str, subject: str, text: str, key: str) -> None:
+        settings = self.settings
+        message = EmailMessage()
+        message["From"] = settings.smtp_from_email
+        message["To"] = recipient
+        message["Subject"] = subject
+        message["Message-ID"] = f"<{sha256(key.encode()).hexdigest()}@sitetwin.local>"
+        message.set_content(text)
+        context = ssl.create_default_context()
+        implicit_tls = settings.smtp_port == 465
+        options = {"context": context} if implicit_tls else {}
+        connect = smtplib.SMTP_SSL if implicit_tls else smtplib.SMTP
+        with connect(
+            settings.smtp_host, settings.smtp_port, timeout=5, **options
+        ) as smtp:
+            if not implicit_tls:
+                smtp.starttls(context=context)
+            if settings.smtp_user and settings.smtp_password:
+                smtp.login(
+                    settings.smtp_user, settings.smtp_password.get_secret_value()
+                )
+            smtp.send_message(message)
 
     async def drain(self, repo: Repository) -> None:
-        # Only lock the queued event. Order and zone operations never wait on Resend.
+        # Only lock the queued event. Order and zone operations never wait on delivery.
         for _ in range(20):
             async with repo.sessions.begin() as session:
                 notice = await session.scalar(

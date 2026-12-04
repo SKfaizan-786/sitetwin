@@ -60,7 +60,10 @@ async def authenticated(
             else:
                 async with request.app.state.repo.sessions() as session:
                     user = await session.get(User, user_id)
-                    if user is not None:
+                    if (
+                        user is not None
+                        and claims.get("ver", 0) == user.session_version
+                    ):
                         return user_principal(user)
     raise HTTPException(401, "Authentication required", {"WWW-Authenticate": "Bearer"})
 
