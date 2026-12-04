@@ -1,25 +1,41 @@
 import asyncio
-import math
 import re
+from collections import OrderedDict
+from typing import TypeVar
 from uuid import UUID
 
 import httpx
-from sqlalchemy import or_, select
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import defer
 
 from sitetwin_contracts.decisions import RETRIEVAL_EVENT, RetrievedSopChunks
 from sitetwin_contracts.mcp import SearchFacilitySopsIn, SearchFacilitySopsOut, SopHit
 from sitetwin_facility_db.embeddings import Embedder
 from sitetwin_facility_db.models import AgentTrace, SopChunk, WorkOrder
+from sitetwin_facility_db.sop_search import (
+    candidate_chunks,
+    corpus_version,
+    ranked_chunks,
+)
 from sitetwin_mcp.errors import OperationError
 from sitetwin_mcp.transactions import Transactions, require_active_run
 
+CACHE_SIZE = 128
+MAX_HITS = 8
+CacheKey = tuple[UUID, str, str | None, str, bytes]
+Value = TypeVar("Value")
 
-def cosine_distance(first: list[float], second: list[float]) -> float:
-    dot = math.fsum(a * b for a, b in zip(first, second, strict=True))
-    similarity = dot / (math.hypot(*first) * math.hypot(*second))
-    return max(0.0, min(2.0, 1.0 - similarity))
+
+def cache_get(cache: OrderedDict[CacheKey, Value], key: CacheKey) -> Value | None:
+    if key not in cache:
+        return None
+    cache.move_to_end(key)
+    return cache[key]
+
+
+def cache_put(cache: OrderedDict[CacheKey, Value], key: CacheKey, value: Value) -> None:
+    cache[key] = value
+    cache.move_to_end(key)
+    if len(cache) > CACHE_SIZE:
+        cache.popitem(last=False)
 
 
 class SopRetrieval:
@@ -29,12 +45,16 @@ class SopRetrieval:
         self.transactions = transactions
         self.embedder = embedder
         self.http = http
+        self.embeddings: OrderedDict[CacheKey, tuple[float, ...]] = OrderedDict()
+        self.results: OrderedDict[CacheKey, str] = OrderedDict()
 
     async def search(self, request: SearchFacilitySopsIn) -> SearchFacilitySopsOut:
         query = " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", request.query).split())
         if not query:
             raise OperationError("INVALID_INPUT")
 
+        model = self.embedder.identity
+        postgres = self.transactions.postgres
         async with self.transactions.sessions() as session:
             order = await session.get(WorkOrder, request.incident_id)
             if order is None:
@@ -45,11 +65,21 @@ class SopRetrieval:
                 await self.transactions.now(session),
                 allow_held_p1=True,
             )
-            revision = order.evidence_revision
+            revision, facility_id = order.evidence_revision, order.facility_id
+            candidates = candidate_chunks(facility_id, request.domain)
+            version, models = await corpus_version(
+                session, candidates, postgres=postgres
+            )
+            if models - {model}:
+                raise OperationError("TEMPORARY_UNAVAILABLE")
 
-        # Embed outside the transaction and verify the run again before recording hits.
-        async with asyncio.timeout(5):
-            vector = await self.embedder.embed(self.http, query)
+        key = (facility_id, query, request.domain, model, version)
+        # Embedding can wait on a provider, so keep it outside the write transaction.
+        vector = cache_get(self.embeddings, key)
+        if vector is None:
+            async with asyncio.timeout(5):
+                vector = tuple(await self.embedder.embed(self.http, query))
+            cache_put(self.embeddings, key, vector)
 
         async with self.transactions.write() as session:
             _, order = await self.transactions.lock_order(session, request.incident_id)
@@ -59,25 +89,52 @@ class SopRetrieval:
                 await self.transactions.now(session),
                 allow_held_p1=True,
             )
-            if order.evidence_revision != revision:
+            if order.evidence_revision != revision or order.facility_id != facility_id:
                 raise OperationError("CONFLICT")
 
-            rows = await self._ranked_chunks(
-                session, request, vector, order.facility_id
+            current_version, models = await corpus_version(
+                session, candidates, postgres=postgres
             )
-            hits = [
-                SopHit(
-                    chunk_id=chunk.id,
-                    sop_key=chunk.sop_key,
-                    version=chunk.version,
-                    source_path=chunk.source_path,
-                    section_anchor=chunk.section_anchor,
-                    domain=chunk.domain,
-                    excerpt=chunk.body,
-                    cosine_distance=distance,
+            if models - {model}:
+                raise OperationError("TEMPORARY_UNAVAILABLE")
+            key = (facility_id, query, request.domain, model, current_version)
+            cached = cache_get(self.results, key)
+            if cached is None:
+                rows = await ranked_chunks(
+                    session,
+                    candidates.where(SopChunk.embedding_model == model),
+                    query,
+                    vector,
+                    MAX_HITS,
+                    postgres=postgres,
                 )
-                for chunk, distance in rows
-            ]
+                result = SearchFacilitySopsOut(
+                    hits=[
+                        SopHit(
+                            chunk_id=chunk.id,
+                            sop_key=chunk.sop_key,
+                            version=chunk.version,
+                            source_path=chunk.source_path,
+                            section_anchor=chunk.section_anchor,
+                            domain=chunk.domain,
+                            excerpt=chunk.body,
+                            cosine_distance=distance,
+                        )
+                        for chunk, distance in rows
+                    ]
+                )
+                # A PostgreSQL reseed can commit between statements at READ COMMITTED.
+                # Cache only if the ranked rows came from the same visible corpus.
+                if (
+                    not postgres
+                    or (await corpus_version(session, candidates, postgres=True))[0]
+                    == current_version
+                ):
+                    cache_put(self.results, key, result.model_dump_json())
+            else:
+                result = SearchFacilitySopsOut.model_validate_json(cached)
+
+            hits = result.hits[: request.limit]
             details = RetrievedSopChunks(
                 evidence_revision=revision, chunk_ids=[hit.chunk_id for hit in hits]
             )
@@ -91,42 +148,3 @@ class SopRetrieval:
                 )
             )
             return SearchFacilitySopsOut(hits=hits)
-
-    async def _ranked_chunks(
-        self,
-        session: AsyncSession,
-        request: SearchFacilitySopsIn,
-        vector: list[float],
-        facility_id: UUID,
-    ) -> list[tuple[SopChunk, float]]:
-        candidates = select(SopChunk).where(
-            SopChunk.active.is_(True),
-            or_(SopChunk.facility_id.is_(None), SopChunk.facility_id == facility_id),
-        )
-        if request.domain is not None:
-            candidates = candidates.where(SopChunk.domain == request.domain)
-        mismatch = candidates.where(SopChunk.embedding_model != self.embedder.identity)
-        if await session.scalar(select(mismatch.exists())):
-            raise OperationError("TEMPORARY_UNAVAILABLE")
-        candidates = candidates.where(
-            SopChunk.embedding_model == self.embedder.identity
-        )
-
-        if self.transactions.postgres:
-            distance = SopChunk.embedding.cosine_distance(vector)
-            ordered = (
-                candidates.add_columns(distance.label("distance"))
-                .options(defer(SopChunk.embedding))
-                .order_by("distance", SopChunk.id)
-                .limit(request.limit)
-            )
-            return [
-                (chunk, max(0.0, min(2.0, score)))
-                for chunk, score in (await session.execute(ordered)).all()
-            ]
-
-        rows = [
-            (chunk, cosine_distance(vector, chunk.embedding))
-            for chunk in await session.scalars(candidates)
-        ]
-        return sorted(rows, key=lambda hit: (hit[1], hit[0].id))[: request.limit]

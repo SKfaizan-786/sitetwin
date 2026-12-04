@@ -17,12 +17,129 @@ from sitetwin_contracts.decisions import (
 )
 from sitetwin_contracts.mcp import AssignTechnicianIn, EscalateSlaIn
 from sitetwin_facility_db.embeddings import Embedder
-from sitetwin_facility_db.models import AgentTrace, SopChunk, WorkOrder, Zone
+from sitetwin_facility_db.models import (
+    AgentTrace,
+    Facility,
+    SopChunk,
+    Technician,
+    WorkOrder,
+    Zone,
+)
+from sitetwin_facility_db.sop_search import candidate_chunks, ranked_chunks
 from sitetwin_mcp.__main__ import ACK_DEFAULTS
 from sitetwin_mcp.orders import OrderOperations
 from sitetwin_mcp.retrieval import SopRetrieval
 from sitetwin_mcp.server import build_server
 from sitetwin_mcp.transactions import Transactions
+
+
+async def test_postgres_hybrid_keyword_and_cross_zone_dispatch():
+    database_url = os.getenv("SITETWIN_TEST_POSTGRES_URL")
+    if not database_url:
+        pytest.skip("SITETWIN_TEST_POSTGRES_URL is unset")
+
+    engine = create_async_engine(database_url)
+    transactions = Transactions(engine)
+    orders = OrderOperations(transactions, {})
+    facility_id, equipment_hit = uuid4(), uuid4()
+    technician_ids = [uuid4(), uuid4()]
+    incidents = [uuid4(), uuid4()]
+    vector = [1.0] + [0.0] * 1535
+    near = [1.0, 0.01] + [0.0] * 1534
+    try:
+        async with transactions.sessions.begin() as session:
+            session.add(
+                Facility(
+                    id=facility_id,
+                    slug=str(facility_id),
+                    name="Synthetic site",
+                    address_label="Synthetic site",
+                )
+            )
+            await session.flush()
+            for chunk_id, anchor, body, embedding in (
+                (uuid4(), "sink-drip", "Slow water loss at a sink fitting", vector),
+                (equipment_hit, "pump-controller", "XZ440 pump controller", near),
+            ):
+                session.add(
+                    SopChunk(
+                        id=chunk_id,
+                        facility_id=facility_id,
+                        sop_key="test-plumbing",
+                        domain="plumbing",
+                        version="1.0.0",
+                        source_path="test.md",
+                        section_anchor=anchor,
+                        chunk_index=0,
+                        body=body,
+                        embedding=embedding,
+                        embedding_model="local:token-hash-v1",
+                    )
+                )
+            for tech_id in technician_ids:
+                session.add(
+                    Technician(
+                        id=tech_id,
+                        facility_id=facility_id,
+                        trade="plumbing",
+                        display_name="Synthetic plumber",
+                    )
+                )
+            now = await transactions.now(session)
+            for incident in incidents:
+                zone = Zone(
+                    id=uuid4(),
+                    facility_id=facility_id,
+                    label="Synthetic zone",
+                    building_code="demo",
+                    floor_code="G",
+                    zone_code=str(incident),
+                    svg_element_id=str(incident),
+                )
+                session.add(zone)
+                await session.flush()
+                session.add(
+                    WorkOrder(
+                        id=incident,
+                        zone_id=zone.id,
+                        facility_id=facility_id,
+                        domain="plumbing",
+                        priority="P2",
+                        status="open",
+                        dispatch_ready=True,
+                        evidence={},
+                        reporter_ref="synthetic",
+                        reported_at=now,
+                        issued_at=now,
+                        ack_due_at=now + timedelta(minutes=30),
+                    )
+                )
+            await session.flush()
+            hits = await ranked_chunks(
+                session,
+                candidate_chunks(facility_id, "plumbing").where(
+                    SopChunk.facility_id == facility_id,
+                ),
+                "XZ440",
+                vector,
+                2,
+                postgres=True,
+            )
+            assert hits[0][0].id == equipment_hit
+            assert hits[0][1] > hits[1][1]
+
+        assignments = await asyncio.gather(
+            *(
+                orders.assign(
+                    AssignTechnicianIn(work_order_id=incident, request_id=uuid4())
+                )
+                for incident in incidents
+            )
+        )
+        assert {result.technician_id for result in assignments} == set(technician_ids)
+        assert all(result.outcome == "assigned" for result in assignments)
+    finally:
+        await engine.dispose()
 
 
 async def test_postgres_pgvector_and_write_races():

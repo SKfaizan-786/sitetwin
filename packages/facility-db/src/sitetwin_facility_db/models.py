@@ -157,6 +157,7 @@ class Technician(Base):
     trade: Mapped[str]
     active: Mapped[bool] = mapped_column(server_default=text("true"))
     on_duty: Mapped[bool] = mapped_column(server_default=text("true"))
+    last_assigned_at: Mapped[datetime | None]
 
 
 class User(Base):
@@ -209,6 +210,14 @@ class WorkOrder(Base):
         ),
         Index("ix_work_order_zone_status", "zone_id", "status"),
         Index("ix_work_order_facility_reported", "facility_id", "reported_at", "id"),
+        Index(
+            "ix_work_order_technician_load",
+            "facility_id",
+            "technician_id",
+            "status",
+            postgresql_where=text("issued_at IS NOT NULL"),
+            sqlite_where=text("issued_at IS NOT NULL"),
+        ),
         ForeignKeyConstraint(
             ["facility_id", "zone_id"],
             ["zones.facility_id", "zones.id"],
