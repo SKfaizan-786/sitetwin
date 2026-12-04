@@ -1,6 +1,6 @@
 import asyncio
 from datetime import timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from conftest import NOW
@@ -16,8 +16,10 @@ from sitetwin_contracts.decisions import (
 from sitetwin_contracts.mcp import (
     AssignTechnicianIn,
     EscalateSlaIn,
+    SearchFacilitySopsIn,
     UpdateDigitalTwinIn,
 )
+from sitetwin_facility_db.embeddings import Embedder
 from sitetwin_facility_db.models import (
     AgentTrace,
     Facility,
@@ -26,13 +28,126 @@ from sitetwin_facility_db.models import (
     WorkOrder,
     Zone,
 )
-from sitetwin_mcp.retrieval import cosine_distance
+from sitetwin_facility_db.sop_search import cosine_distance
+from sitetwin_mcp import retrieval
 
 
 def test_cosine_similarity():
     assert cosine_distance([2, 0], [1, 0]) == pytest.approx(0)
     assert cosine_distance([2, 0], [0, 3]) == pytest.approx(1)
     assert cosine_distance([2, 0], [-1, 0]) == pytest.approx(2)
+
+
+async def test_hybrid_exact_equipment_match_and_corpus_cache(facility, monkeypatch):
+    exact, other, replacement = UUID(int=4), facility.chunk_id, uuid4()
+    query_vector = [1.0] + [0.0] * 1535
+    near_vector = [1.0, 0.01] + [0.0] * 1534
+    body = "## SOP-ELEC-09 — VFD XZ440 control panel"
+    async with facility.transactions.sessions.begin() as session:
+        (await session.get(SopChunk, other)).embedding = query_vector
+        chunk = await session.get(SopChunk, exact)
+        chunk.embedding, chunk.body = near_vector, body
+
+    calls = {"embed": 0, "rank": 0}
+    rank = retrieval.ranked_chunks
+
+    async def fake_embedding(*_args):
+        calls["embed"] += 1
+        return query_vector
+
+    async def counted_rank(*args, **kwargs):
+        calls["rank"] += 1
+        return await rank(*args, **kwargs)
+
+    monkeypatch.setattr(Embedder, "embed", fake_embedding)
+    monkeypatch.setattr(retrieval, "ranked_chunks", counted_rank)
+    request = SearchFacilitySopsIn(
+        incident_id=facility.order_id,
+        run_id=facility.run_id,
+        query="VFD XZ440",
+        domain="electrical_motor",
+        limit=1,
+    )
+    first = await facility.retrieval.search(request)
+    assert first.hits[0].chunk_id == exact
+    assert first.hits[0].cosine_distance > 0
+    second_order = await facility.draft()
+    second = await facility.retrieval.search(
+        request.model_copy(update={"incident_id": second_order, "limit": 2})
+    )
+    assert [hit.chunk_id for hit in second.hits] == [exact, other]
+    assert calls == {"embed": 1, "rank": 1}
+
+    async with facility.transactions.sessions.begin() as session:
+        old = await session.get(SopChunk, exact)
+        old.active = False
+        session.add(
+            SopChunk(
+                id=replacement,
+                version="2.0.0",
+                domain=old.domain,
+                sop_key=old.sop_key,
+                source_path=old.source_path,
+                section_anchor=old.section_anchor,
+                chunk_index=0,
+                body=body,
+                embedding=near_vector,
+                embedding_model=old.embedding_model,
+            )
+        )
+        refs = await session.scalar(
+            select(AgentTrace.details).where(
+                AgentTrace.event == RETRIEVAL_EVENT,
+                AgentTrace.incident_id == second_order,
+            )
+        )
+        assert refs["chunk_ids"] == [str(exact), str(other)]
+    assert (await facility.retrieval.search(request)).hits[0].chunk_id == replacement
+    assert calls == {"embed": 2, "rank": 2}
+
+    monkeypatch.setattr(retrieval, "CACHE_SIZE", 2)
+    facility.retrieval.embeddings.clear()
+    facility.retrieval.results.clear()
+    for term in ("XZ440", "pump", "XZ440", "relay", "XZ440", "pump"):
+        await facility.retrieval.search(request.model_copy(update={"query": term}))
+    assert calls == {"embed": 6, "rank": 6}
+
+
+async def test_plumbing_jobs_balance_by_active_load_and_assignment_recency(
+    facility, monkeypatch
+):
+    second = UUID(int=6)
+    async with facility.transactions.sessions.begin() as session:
+        session.add(
+            Technician(id=second, trade="plumbing", display_name="Second plumber")
+        )
+    times = iter(NOW + timedelta(seconds=offset) for offset in range(7))
+
+    async def clock(_session):
+        return next(times)
+
+    monkeypatch.setattr(facility.transactions, "now", clock)
+    assignees = []
+    for index in range(7):
+        incident = await facility.issued(domain="plumbing")
+        result = await facility.orders.assign(
+            AssignTechnicianIn(
+                work_order_id=incident,
+                request_id=uuid4(),
+            )
+        )
+        assert result.outcome == "assigned"
+        assignees.append(result.technician_id)
+        async with facility.transactions.sessions.begin() as session:
+            order = await session.get(WorkOrder, incident)
+            if index == 0:
+                order.escalated_at = NOW  # Escalation is a timestamp, not a status.
+            if index == 1:
+                order.status = "acknowledged"
+            if index in (3, 5):
+                order.status = "resolved"
+    first = UUID(int=1)
+    assert assignees == [first, second, first, second, second, first, second]
 
 
 @pytest.mark.parametrize(

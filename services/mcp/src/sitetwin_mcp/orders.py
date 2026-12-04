@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 from uuid import UUID
 
 from pydantic import ValidationError
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sitetwin_contracts.decisions import (
@@ -106,18 +106,8 @@ class OrderOperations:
             ):
                 outcome, technician_id = "dispatch_held", None
             else:
-                technician_id = await session.scalar(
-                    select(Technician.id)
-                    .where(
-                        Technician.facility_id == order.facility_id,
-                        Technician.trade == order.domain,
-                        Technician.active.is_(True),
-                        Technician.on_duty.is_(True),
-                    )
-                    .order_by(Technician.id)
-                    .limit(1)
-                    .with_for_update()
-                )
+                technician = await _least_loaded_technician(session, order)
+                technician_id = technician.id if technician else None
                 outcome = "no_eligible_technician"
                 if technician_id is not None:
                     outcome = "assigned"
@@ -125,6 +115,7 @@ class OrderOperations:
                     if order.status == "open":
                         order.status = "assigned"
                     order.updated_at = await self.transactions.now(session)
+                    technician.last_assigned_at = order.updated_at
                     zone.projection_dirty = True
                     session.add(
                         EmailNotification(
@@ -216,6 +207,53 @@ class OrderOperations:
         return await self.transactions.command(
             "escalate_sla", request, EscalateSlaOut, apply
         )
+
+
+async def _least_loaded_technician(
+    session: AsyncSession, order: WorkOrder
+) -> Technician | None:
+    # Lock the eligible roster in ID order so adjacent dispatches across zones
+    # observe the same sequence. Count in a new statement after any lock wait.
+    roster = (
+        await session.scalars(
+            select(Technician)
+            .where(
+                Technician.facility_id == order.facility_id,
+                Technician.trade == order.domain,
+                Technician.active.is_(True),
+                Technician.on_duty.is_(True),
+            )
+            .order_by(Technician.id)
+            .with_for_update()
+        )
+    ).all()
+    if not roster:
+        return None
+    loads = dict(
+        (
+            await session.execute(
+                select(WorkOrder.technician_id, func.count())
+                .where(
+                    WorkOrder.facility_id == order.facility_id,
+                    WorkOrder.technician_id.in_([tech.id for tech in roster]),
+                    WorkOrder.issued_at.is_not(None),
+                    WorkOrder.status.in_(ACTIVE_STATUSES),
+                )
+                .group_by(WorkOrder.technician_id)
+            )
+        )
+        .tuples()
+        .all()
+    )
+    return min(
+        roster,
+        key=lambda tech: (
+            loads.get(tech.id, 0),
+            tech.last_assigned_at is not None,
+            tech.last_assigned_at,
+            tech.id,
+        ),
+    )
 
 
 def _escalation_outcome(order: WorkOrder, now: datetime) -> str:

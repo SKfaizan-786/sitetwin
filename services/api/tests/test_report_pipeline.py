@@ -231,8 +231,9 @@ async def db(tmp_path):
 
 
 @pytest.fixture
-async def live(db, tmp_path):
-    model = AssessmentDouble()
+async def live(db, tmp_path, request):
+    model, report_limit = getattr(request, "param", (AssessmentDouble, 5))
+    model = model()
     unauthorized_technician_id = uuid4()
     sessions = async_sessionmaker(db)
     async with sessions.begin() as session:
@@ -286,7 +287,7 @@ async def live(db, tmp_path):
                     },
                 },
                 upload_dir=tmp_path / "photos",
-                reports_per_ip=5,
+                reports_per_ip=report_limit,
                 sla_poll_seconds=0,
                 enable_demo_sla_simulation=True,
                 sse_poll_seconds=0.05,

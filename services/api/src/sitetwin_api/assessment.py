@@ -417,7 +417,7 @@ def grounded_citations(
             and (applicable is None or hit.section_anchor in applicable)
             and re.search(rf"^- {priority}:[ \t]+\S", hit.excerpt, re.MULTILINE)
         ):
-            # Retrieval orders hits by distance and breaks ties by chunk ID.
+            # Preserve retrieval rank when several chunks share a citation ID.
             eligible.setdefault(citation.citation_id, citation)
 
     proposed_ids = list(dict.fromkeys(proposal.citations))
