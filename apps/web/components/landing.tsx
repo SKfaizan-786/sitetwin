@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { ArrowRight, AudioLines, BookOpenCheck, Building2, ClipboardList, Droplets, Fan, Layers3, ScanLine, Smartphone, Wrench, Zap } from "lucide-react";
 import type { Role } from "@/lib/contracts";
 import { BadgeIcon, useDemoEntry, Wordmark } from "./public-controls";
@@ -66,14 +66,59 @@ const repo = "https://github.com/SKfaizan-786/sitetwin";
 export function Landing({demoRole}: {demoRole?: Role}) {
   const demo = useDemoEntry(demoRole);
   const [incident, setIncident] = useState(false);
+  const scrollFrame = useRef(0);
+
+  useEffect(() => {
+    const stopScroll = () => cancelAnimationFrame(scrollFrame.current);
+    window.addEventListener("wheel", stopScroll, {passive: true});
+    window.addEventListener("touchstart", stopScroll, {passive: true});
+    window.addEventListener("popstate", stopScroll);
+    return () => {
+      stopScroll();
+      window.removeEventListener("wheel", stopScroll);
+      window.removeEventListener("touchstart", stopScroll);
+      window.removeEventListener("popstate", stopScroll);
+    };
+  }, []);
+
+  function scrollToSection(event: MouseEvent<HTMLAnchorElement>) {
+    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey ||
+        window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+
+    const hash = event.currentTarget.hash;
+    const section = document.getElementById(hash.slice(1));
+    if (!section) return;
+    event.preventDefault();
+    cancelAnimationFrame(scrollFrame.current);
+    if (window.location.hash !== hash) window.history.pushState(window.history.state, "", hash);
+
+    const start = window.scrollY;
+    const margin = parseFloat(getComputedStyle(section).scrollMarginTop) || 0;
+    const limit = document.documentElement.scrollHeight - window.innerHeight;
+    const end = Math.max(0, Math.min(start + section.getBoundingClientRect().top - margin, limit));
+    const distance = end - start;
+    const duration = Math.min(1100, Math.max(650, Math.abs(distance) * 0.6));
+    const began = performance.now();
+
+    function animate(now: number) {
+      const progress = Math.min(1, (now - began) / duration);
+      const eased = (1 - Math.cos(Math.PI * progress)) / 2;
+      window.scrollTo({top: start + distance * eased, behavior: "instant"});
+      if (progress < 1) scrollFrame.current = requestAnimationFrame(animate);
+      else section?.focus({preventScroll: true});
+    }
+
+    scrollFrame.current = requestAnimationFrame(animate);
+  }
   return <main className="public-shell">
     <header className="public-nav"><Wordmark onClick={event => {
       if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
       event.preventDefault();
+      cancelAnimationFrame(scrollFrame.current);
       const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
       window.scrollTo({top: 0, behavior: reducedMotion ? "instant" : "smooth"});
     }}/>
-      <nav aria-label="Page sections"><a href="#how-it-works">How It Works</a><a href="#domains">Domains</a><a href="#judge-quickstart">Judge Quickstart</a></nav>
+      <nav aria-label="Page sections"><a href="#how-it-works" onClick={scrollToSection}>How It Works</a><a href="#domains" onClick={scrollToSection}>Domains</a><a href="#judge-quickstart" onClick={scrollToSection}>Judge Quickstart</a></nav>
       <div className="nav-actions"><Link className="button button-ghost" href="/login">Sign In</Link>
         <button className="button button-primary" {...demo.buttonProps}>Launch Live Demo</button></div>
     </header>
@@ -89,17 +134,17 @@ export function Landing({demoRole}: {demoRole?: Role}) {
           <span className="simulation-status" role="status">{incident && <span className="incident-toast">WO-1042 · P1 Arcing · SOP-ELEC-01 · Dispatched</span>}</span>
         </div></figure>
     </section>
-    <section id="how-it-works" className="workflow" aria-label="How SiteTwin works">{workflow.map(({icon,title,body}, index) =>
+    <section id="how-it-works" className="workflow" aria-label="How SiteTwin works" tabIndex={-1}>{workflow.map(({icon,title,body}, index) =>
       <article key={title}><span className="step-number">{String(index + 1).padStart(2, "0")}</span><BadgeIcon icon={icon}/><h2>{title}</h2><p>{body}</p></article>)}</section>
     <aside className="telemetry" aria-label="Sample facility telemetry">
       <span className="ticker-label"><AudioLines size={16} strokeWidth={1.5}/>Demo telemetry</span>
       <div className="ticker-window" tabIndex={0}><div className="ticker-track">{[false,true].map(copy =>
         <ul key={String(copy)} aria-hidden={copy || undefined}>{telemetry.map(event => <li key={event}>{event}</li>)}</ul>)}</div></div>
     </aside>
-    <section id="domains" className="facility-use"><div><h2>Four fault domains,<br/> one facility team</h2>
+    <section id="domains" className="facility-use" tabIndex={-1}><div><h2>Four fault domains,<br/> one facility team</h2>
       <ul className="domain-list">{domains.map(({name,icon}) => <li key={name}><BadgeIcon icon={icon}/>{name}</li>)}</ul></div>
       <PersonaPreview/></section>
-    <section id="judge-quickstart" className="quickstart"><h2>30-second judge quickstart</h2>
+    <section id="judge-quickstart" className="quickstart" tabIndex={-1}><h2>30-second judge quickstart</h2>
       <ol>{[
         {icon:Building2, title:"Open Live Demo Complex (No Login)", subtitle:"Enter the shared demo workspace."},
         {icon:ScanLine, title:"Scan or Pick a Sample Fault", subtitle:"Capture evidence or use a sample photo."},

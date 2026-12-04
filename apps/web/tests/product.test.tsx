@@ -43,6 +43,31 @@ it("shows the optional sound sample and scrolls to the top from the navbar wordm
   expect(scrollTo).toHaveBeenCalledWith({top:0, behavior:"smooth"});
 });
 
+it("eases section navigation and focuses the target after scrolling",()=>{
+  const scrollTo = vi.fn();
+  const frame = vi.fn<(callback: FrameRequestCallback) => number>().mockReturnValue(1);
+  vi.stubGlobal("scrollTo", scrollTo);
+  vi.stubGlobal("requestAnimationFrame", frame);
+  const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+  render(<Landing/>);
+  const target = document.getElementById("domains")!;
+  const height = vi.spyOn(document.documentElement, "scrollHeight", "get").mockReturnValue(3000);
+  vi.spyOn(target, "getBoundingClientRect").mockReturnValue(DOMRect.fromRect({y:1000}));
+  try {
+    fireEvent.click(screen.getByRole("link", {name:"Domains"}));
+    expect(window.location.hash).toBe("#domains");
+    frame.mock.calls[0][0](325);
+    expect(scrollTo.mock.calls[0][0].top).toBeCloseTo(500);
+    frame.mock.calls[1][0](650);
+    expect(scrollTo).toHaveBeenLastCalledWith({top:1000, behavior:"instant"});
+    expect(document.activeElement).toBe(target);
+  } finally {
+    clock.mockRestore();
+    height.mockRestore();
+    window.history.replaceState(window.history.state, "", window.location.pathname);
+  }
+});
+
 it("opens setup after registering the facility",async()=>{
   render(<AccountForm register/>);
   enter("Your name","Synthetic Manager");enter("Facility name","West Complex");
