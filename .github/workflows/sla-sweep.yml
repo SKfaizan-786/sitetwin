@@ -1,0 +1,49 @@
+name: SLA sweep and health check
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: sitetwin-sla-sweep
+  cancel-in-progress: false
+
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check API health and sweep due P1 orders
+        shell: bash
+        env:
+          SITETWIN_API_URL: ${{ secrets.SITETWIN_API_URL }}
+          SITETWIN_SCHEDULER_TOKEN: ${{ secrets.SITETWIN_SCHEDULER_TOKEN }}
+        run: |
+          if [[ -z "$SITETWIN_API_URL" || -z "$SITETWIN_SCHEDULER_TOKEN" ]]; then
+            echo '::notice::SLA sweep skipped. Set SITETWIN_API_URL and SITETWIN_SCHEDULER_TOKEN after deployment.'
+            exit 0
+          fi
+
+          api_url=${SITETWIN_API_URL%/}
+          check_request() {
+            local endpoint=$1 status
+            shift
+            if ! status=$(curl --disable --silent --globoff --output /dev/null --write-out '%{http_code}' \
+              --proto '=https' --connect-timeout 10 --max-time 60 "$@"); then
+              echo "::error::${endpoint} request failed (HTTP ${status:-000})."
+              return 1
+            fi
+            if [[ ! "$status" =~ ^2[0-9]{2}$ ]]; then
+              echo "::error::${endpoint} returned HTTP ${status}."
+              return 1
+            fi
+            echo "${endpoint} returned HTTP ${status}."
+          }
+
+          check_request 'GET /health' --url "$api_url/health"
+          check_request 'POST /api/v1/sla/sweep' --request POST \
+            --header "Authorization: Bearer $SITETWIN_SCHEDULER_TOKEN" \
+            --url "$api_url/api/v1/sla/sweep"
