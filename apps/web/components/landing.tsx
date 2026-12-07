@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from
 import { ArrowRight, AudioLines, BookOpenCheck, Building2, ClipboardList, Droplets, Fan, Layers3, ScanLine, Smartphone, Wrench, Zap } from "lucide-react";
 import type { Role } from "@/lib/contracts";
 import { BadgeIcon, useDemoEntry, Wordmark } from "./public-controls";
+import { MobileApp } from "./mobile-app";
 
 function BuildingDrawing({incident}: {incident: boolean}) {
   return <svg viewBox="0 0 560 400" className="building-drawing" role="img" aria-label="Exploded architectural drawing of three connected facility floors">
@@ -154,7 +155,7 @@ export function Landing({demoRole}: {demoRole?: Role}) {
         return <li key={title}><button className="quick-step" {...demo.buttonProps}>{content}</button></li>;
       })}</ol></section>
     <footer className="public-footer"><div><Wordmark/><p>From field report to assigned repair.</p></div>
-      <div><h3>Explore</h3><button {...demo.buttonProps}>Live Demo Complex</button><a href={repo}>GitHub Repo</a><a href={repo+"/blob/main/CODEX_EVIDENCE.md"}>CODEX_EVIDENCE.md</a></div>
+      <div><h3>Explore</h3><button {...demo.buttonProps}>Live Demo Complex</button><MobileApp/><a href={repo}>GitHub Repo</a><a href={repo+"/blob/main/CODEX_EVIDENCE.md"}>CODEX_EVIDENCE.md</a></div>
       <div><h3>Set up your facility</h3><Link className="button cream-cta" href="/register">Create an account <ArrowRight size={16} strokeWidth={1.5}/></Link></div>
     </footer>
   </main>;

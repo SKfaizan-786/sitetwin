@@ -3,7 +3,7 @@
 import { SelectField } from "./ui/select-field";
 
 import { Activity, Building2, Camera, ClipboardList, MapPinned, ShieldCheck } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { roleLabels, type Role } from "@/lib/contracts";
 import { Button } from "./ui/button";
@@ -11,6 +11,7 @@ import { Intake } from "./intake";
 import { FacilitySetup } from "./facility-setup";
 import { Twin } from "./twin";
 import { ChangePassword } from "./change-password";
+import { MobileApp } from "./mobile-app";
 import { TechnicianOrders } from "./orders";
 
 const technicianTitles: Record<string,string> = {
@@ -32,11 +33,6 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
   }
   const [error, setError] = useState("");
   const [switching, setSwitching] = useState(false);
-  useEffect(() => {
-    if ("serviceWorker" in navigator && process.env.NODE_ENV === "production") {
-      void navigator.serviceWorker.register("/sw.js").catch(() => undefined);
-    }
-  }, []);
   async function switchRole(choice: string) {
     const [next,nextTrade]=choice.split(":");
     setSwitching(true); setError("");
@@ -82,7 +78,7 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
           {trades.map(t=><option key={t} value={"technician:"+t}>Technician · {t}</option>)}
         </SelectField>
       </label>}
-      <footer className="account-actions">{signedIn && <ChangePassword/>}
+      <footer className="account-actions"><MobileApp sidebar/>{signedIn && <ChangePassword/>}
       {role && <Button className="sign-out" variant="ghost" onClick={() => void signOut()} disabled={switching}>Sign out</Button>}</footer>
     </aside>
     <main>
