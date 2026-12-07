@@ -1,0 +1,119 @@
+name: sitetwin-prod
+
+x-postgres-environment: &postgres-environment
+  POSTGRES_DB: ${POSTGRES_DB:-sitetwin}
+  POSTGRES_USER: ${POSTGRES_USER:-sitetwin}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+
+x-service-environment: &service-environment
+  <<: *postgres-environment
+  POSTGRES_HOST: postgres
+  MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:?Set MCP_AUTH_TOKEN}
+  EMBEDDING_PROVIDER: local
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment: *postgres-environment
+    networks: [backend]
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  mcp:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.mcp
+    restart: unless-stopped
+    environment:
+      <<: *service-environment
+      MCP_HOST: 0.0.0.0
+      SLA_P1_ACK_SECONDS: ${SLA_P1_ACK_SECONDS:-300}
+      SLA_P2_ACK_SECONDS: ${SLA_P2_ACK_SECONDS:-1800}
+      SLA_P3_ACK_SECONDS: ${SLA_P3_ACK_SECONDS:-86400}
+    networks: [backend]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.api
+    restart: unless-stopped
+    environment:
+      <<: *service-environment
+      API_HOST: 0.0.0.0
+      API_FORWARDED_ALLOW_IPS: ${CADDY_PROXY_IP:-172.30.70.2}
+      MCP_URL: http://mcp:8001/mcp
+      UPLOAD_DIR: /app/uploads
+      SESSION_SECRET: ${SESSION_SECRET:?Set SESSION_SECRET}
+      API_AUTH_TOKENS: ${API_AUTH_TOKENS:-}
+      WEB_ORIGIN: ${WEB_ORIGIN:?Set WEB_ORIGIN}
+      APP_BASE_URL: ${APP_BASE_URL:?Set APP_BASE_URL}
+      TRIAGE_PROVIDER: ${TRIAGE_PROVIDER:-auto}
+      TRIAGE_MODEL: ${TRIAGE_MODEL:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      EMAIL_PROVIDER: ${EMAIL_PROVIDER:-resend}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      RESEND_FROM_EMAIL: ${RESEND_FROM_EMAIL:-}
+      REQUIRE_EMAIL_VERIFICATION: ${REQUIRE_EMAIL_VERIFICATION:-false}
+      REPORTS_PER_IP: ${REPORTS_PER_IP:-10}
+      SLA_POLL_SECONDS: ${SLA_POLL_SECONDS:-15}
+      ENABLE_DEMO_SLA_SIMULATION: ${ENABLE_DEMO_SLA_SIMULATION:-false}
+    networks: [edge, backend]
+    volumes:
+      - api_uploads:/app/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mcp:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=5).close()"]
+      interval: 15s
+      timeout: 7s
+      retries: 5
+      start_period: 20s
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      API_DOMAIN: ${API_DOMAIN:?Set API_DOMAIN}
+    ports:
+      - "80:80"
+      - "443:443"
+    networks:
+      edge:
+        ipv4_address: ${CADDY_PROXY_IP:-172.30.70.2}
+    volumes:
+      - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+
+networks:
+  backend:
+    internal: true
+  edge:
+    ipam:
+      config:
+        - subnet: ${EDGE_SUBNET:-172.30.70.0/24}
+          # Keep Docker's dynamic assignments clear of the static proxy address.
+          ip_range: ${EDGE_DYNAMIC_RANGE:-172.30.70.128/25}
+
+volumes:
+  postgres_data:
+  api_uploads:
+  caddy_data:
+  caddy_config:

@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
 import { Plus_Jakarta_Sans, JetBrains_Mono } from "next/font/google";
+import { ServiceWorker } from "@/components/service-worker";
 import "./globals.css";
 import "./product.css";
 
@@ -15,5 +16,5 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {themeColor: "#182928", width: "device-width", initialScale: 1};
 
 export default function RootLayout({children}: {children: ReactNode}) {
-  return <html lang="en" className={`${jakarta.variable} ${mono.variable}`}><body>{children}</body></html>;
+  return <html lang="en" className={`${jakarta.variable} ${mono.variable}`}><body>{children}<ServiceWorker/></body></html>;
 }

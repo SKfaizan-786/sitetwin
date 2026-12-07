@@ -1,0 +1,10 @@
+{$API_DOMAIN} {
+	tls {
+		issuer acme https://acme-v02.api.letsencrypt.org/directory
+	}
+
+	reverse_proxy api:8000 {
+		header_up -X-Real-IP
+		flush_interval -1
+	}
+}

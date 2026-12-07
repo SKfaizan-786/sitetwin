@@ -1,7 +1,8 @@
 import { choose } from "./select-helper";
 import { Workspace } from "@/components/workspace";
 import { zoneDomain } from "@/components/floor-plan";
-import {cleanup,fireEvent,render,screen,waitFor} from "@testing-library/react";
+import {cleanup,fireEvent,render,screen,waitFor,within} from "@testing-library/react";
+import {QRCodeSVG} from "qrcode.react";
 import {afterEach,beforeEach,expect,it,vi} from "vitest";
 import {Landing} from "@/components/landing";
 import Register from "@/app/register/page";
@@ -22,6 +23,36 @@ const fetcher=vi.fn<typeof fetch>();
 beforeEach(()=>{vi.clearAllMocks();fetcher.mockReset().mockImplementation(async url=>Response.json(String(url).endsWith("/locations")?[]:{}));vi.stubGlobal("fetch",fetcher);});
 afterEach(()=>{cleanup();vi.unstubAllGlobals();});
 function enter(label:string,value:string) {fireEvent.change(screen.getByLabelText(label),{target:{value}});}
+
+it.each([
+  { trigger: "Open on mobile", page: <Landing/> },
+  { trigger: "Mobile app", page: <Workspace initialRole="resident" available={[]} signedIn/> },
+])("opens the current origin in a QR modal from $trigger and restores focus on close", async ({trigger, page}) => {
+  const reference = render(<QRCodeSVG value={window.location.origin} level="M" marginSize={4}/>);
+  const expectedPath = reference.container.querySelector("path:last-child")?.getAttribute("d");
+  reference.unmount();
+
+  render(page);
+  const open = screen.getByRole("button", {name: trigger});
+  open.focus();
+  fireEvent.click(open);
+  const dialog = within(screen.getByRole("dialog", {name: "Open on Mobile (PWA)"}));
+  const qr = dialog.getByRole("img", {name: "QR code for this SiteTwin site"});
+  expect(qr.tagName.toLowerCase()).toBe("svg");
+  expect(expectedPath).toBeTruthy();
+  expect(qr.querySelector("path:last-child")?.getAttribute("d")).toBe(expectedPath);
+  expect(dialog.getByRole("link", {name: window.location.origin}).getAttribute("href")).toBe(window.location.origin);
+  expect(dialog.getByText("Android Chrome")).toBeTruthy();
+  expect(dialog.getByText("iOS Safari")).toBeTruthy();
+
+  fireEvent.click(dialog.getByRole("button", {name: "Close"}));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await waitFor(() => expect(document.activeElement).toBe(open));
+
+  fireEvent.click(open);
+  fireEvent.keyDown(screen.getByRole("dialog"), {key: "Escape"});
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
 
 it("links both account routes and starts a manager demo in one click",async()=>{
   render(<Landing demoRole="manager"/>);

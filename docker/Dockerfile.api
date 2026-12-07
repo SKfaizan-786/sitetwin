@@ -1,0 +1,24 @@
+FROM ghcr.io/astral-sh/uv:0.11 AS uv
+FROM python:3.11-slim-bookworm AS build
+
+COPY --from=uv /uv /usr/local/bin/uv
+ENV UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy
+WORKDIR /app
+COPY pyproject.toml uv.lock ./
+COPY packages/ packages/
+COPY services/ services/
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --locked --package sitetwin-api --no-default-groups --no-editable
+
+FROM python:3.11-slim-bookworm
+ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1
+WORKDIR /app
+RUN groupadd --gid 10001 sitetwin \
+    && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin sitetwin \
+    && install -d -o sitetwin -g sitetwin -m 0700 /app/uploads
+COPY --from=build /app/.venv .venv
+COPY services/api/alembic.ini services/api/alembic.ini
+COPY services/api/migrations/ services/api/migrations/
+COPY data/sops/ data/sops/
+USER 10001:10001
+CMD ["sitetwin-api", "serve"]
