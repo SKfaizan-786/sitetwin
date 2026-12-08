@@ -1,10 +1,13 @@
-# Stage 7 · Ship prep
+# Stage 7 · Ship SiteTwin
 
-Deploy the API, standalone MCP service, and pgvector to one Ubuntu 24.04 EC2 instance. Caddy serves `https://api.sitetwin.skfaizanuddin.dev`. The Next.js app runs on Vercel at `https://sitetwin.skfaizanuddin.dev`.
+| Production endpoint | Deployment |
+| --- | --- |
+| [SiteTwin web](https://sitetwin.skfaizanuddin.dev) | Next.js on Vercel in Sydney (`syd1`) |
+| [SiteTwin API](https://api.sitetwin.skfaizanuddin.dev) | FastAPI on Ubuntu 24.04 EC2 in AWS Sydney (`ap-southeast-2`). DNS points to an Elastic IP and Caddy terminates HTTPS. PostgreSQL with pgvector and standalone FastMCP use an internal Docker network. |
 
 ## 1. Prepare EC2 and Docker
 
-1. Launch an Ubuntu Server 24.04 EC2 instance in a public subnet and associate an Elastic IP. In the EC2 security group, allow inbound TCP 80 and 443 for Caddy and TCP 22 only from your administration IP if using SSH. Leave 5432, 8000, and 8001 unpublished and closed to inbound traffic. Allow outbound access to the registries, Let's Encrypt, Resend, and the configured model provider.
+1. Launch an Ubuntu Server 24.04 EC2 instance in a public subnet in `ap-southeast-2` and associate an Elastic IP. In the EC2 security group, allow inbound TCP 80 and 443 for Caddy and TCP 22 only from your administration IP if using SSH. Leave 5432, 8000, and 8001 unpublished and closed to inbound traffic. Allow outbound access to the registries, Let's Encrypt, Resend, and the configured model provider.
 2. Connect as `ubuntu`. Configure the official Docker apt repository using the Ubuntu instructions, then install Docker Engine with Compose. [Docker Engine installation](https://docs.docker.com/engine/install/ubuntu/)
 
    ```bash
@@ -52,13 +55,13 @@ POSTGRES_USER=sitetwin
 POSTGRES_PASSWORD=<database-password>
 MCP_AUTH_TOKEN=<private-api-to-mcp-token>
 SESSION_SECRET=<account-session-secret>
-API_AUTH_TOKENS='{"<scheduler-token>":{"role":"internal","subject":"scheduler"}}'
+API_AUTH_TOKENS='{"<scheduler-token>":{"role":"internal","subject":"scheduler"},"<demo-manager-token>":{"role":"manager","subject":"manager-demo"}}'
 TRIAGE_PROVIDER=gemini
 GEMINI_API_KEY=<gemini-key>
 EMAIL_PROVIDER=resend
 RESEND_API_KEY=<resend-sending-key>
 RESEND_FROM_EMAIL=noreply@sitetwin.skfaizanuddin.dev
-REQUIRE_EMAIL_VERIFICATION=false
+REQUIRE_EMAIL_VERIFICATION=true
 SLA_POLL_SECONDS=15
 ENABLE_DEMO_SLA_SIMULATION=false
 ```
@@ -67,7 +70,7 @@ Ingestion and retrieval both use deterministic local SOP embeddings so MCP can r
 
 ## 4. Validate, build, migrate, and start the backend
 
-Run these commands from the repository root on EC2.
+Run these commands from the repository root on EC2. The multi-stage API image installs the application and Alembic in `/app/.venv` during the build. The lean runtime image omits `uv`, so invoke `alembic` and `python` directly. Ingestion seeds the four versioned SOP packs and the synthetic Demo Building zones and roster.
 
 ```bash
 prod() { sudo docker compose --env-file .env.production -f docker-compose.prod.yml "$@"; }
@@ -91,14 +94,16 @@ For an update, back up PostgreSQL to a private location with `pg_dump` (and back
 
 ## 5. Deploy the Vercel frontend
 
-1. Set **Framework Preset** to **Next.js** and **Root Directory** to `apps/web`. Enable **Include source files outside of the Root Directory in the Build Step** so the build can use the root pnpm workspace and lockfile. Use the detected pnpm version from the root `packageManager`, the frozen install, and `pnpm build` in the app. Leave Vercel's native Next.js runtime selected. [Vercel monorepos](https://vercel.com/docs/monorepos)
-2. Add the following server-side variables in Vercel's **Production** environment, then deploy the reviewed revision. Enable demo roles only on an isolated demo deployment with the matching private API bearer tokens. [Web environment variables](../apps/web/README.md)
+1. Set **Framework Preset** to **Next.js** and **Root Directory** to `apps/web`. Enable **Include source files outside of the Root Directory in the Build Step** so the build can use the root pnpm workspace and lockfile. Use the detected pnpm version from the root `packageManager`, the frozen install, and `pnpm build` in the app. Use Vercel's native Next.js runtime and set the Functions region to Sydney (`syd1`). [Vercel monorepos](https://vercel.com/docs/monorepos)
+2. Add the following server-side variables in Vercel's **Production** environment, then deploy the reviewed revision. The public showcase uses a dedicated demo identity scoped to the synthetic Demo Building. [Web environment variables](../apps/web/README.md)
 
    | Variable | Value |
    | --- | --- |
    | `SITETWIN_API_URL` | `https://api.sitetwin.skfaizanuddin.dev` |
    | `WEB_ORIGIN` | `https://sitetwin.skfaizanuddin.dev` |
-   | `WEB_DEMO_ENABLED` | `false` |
+   | `WEB_DEMO_ENABLED` | `true` |
+   | `WEB_DEMO_SESSION_SECRET` | An independent random secret of at least 32 characters |
+   | `WEB_DEMO_MANAGER_TOKEN` | The dedicated Demo Building bearer from `API_AUTH_TOKENS` |
 
 3. Open the custom HTTPS domain, sign in, and submit a fresh staged report. Vercel's native runtime uses a shared report rate-limit bucket per egress IP at the API. Keep test photo uploads small enough for Vercel's 4.5 MB request limit, including multipart overhead. The twin client reconnects when a Vercel streaming invocation reaches its duration limit. [Vercel Function limits](https://vercel.com/docs/functions/limitations)
 
@@ -113,7 +118,16 @@ In the repository, open **Settings → Secrets and variables → Actions** and a
 
 Use **Actions → SLA sweep and health check → Run workflow**. Check for HTTP 200 on both health and sweep before relying on the 15-minute scheduled run as a backstop. Verify CI on the release revision, including the absence of Node 20 action warnings. [Stage 8 automation](08-automate.md)
 
-## 7. Verify on the deployed stack
+## 7. Production smoke results
+
+| Check | Observed during production testing |
+| --- | --- |
+| [Public API health](https://api.sitetwin.skfaizanuddin.dev/health) | `HTTP/2 200` with `{"database":true,"mcp":true}`. |
+| Manager signup | Resend delivered a live six-digit verification code. The verified manager reached Facility Setup. |
+| [One-click Demo Building](https://sitetwin.skfaizanuddin.dev) | The landing-page demo opened the seeded building without account signup. |
+| GitHub Actions SLA sweep and health check | Manually triggered run #8 completed successfully on `main` at `7a2f496`. [Run screenshot](evidence/16-live-sla-sweep.png) |
+
+### Remaining release checks
 
 1. Open the twin as a manager and check that its stream receives the initial snapshot while the connection remains open. In another browser session, submit a new staged report and verify the affected zone updates within five seconds and survives reload.
 2. Open the QR modal from the landing footer or workspace sidebar. Scan from Android Chrome and iOS Safari, use each browser's Add to Home Screen action, and start SiteTwin from the installed icon. Verify two complete and two permission-denied phone submissions across both platforms. Verify that a supported report reaches the expected zone and technician with versioned SOP evidence.
@@ -139,4 +153,4 @@ The local production smoke test built both images, migrated and seeded pgvector,
 
 The SQLite suite finished with 138 passes and two PostgreSQL-only skips. The PostgreSQL suite finished with 139 passes and one failure in `test_order_detail_retained_thumbnail_and_progress`, which received an empty grounded-SOP list. That test passed when rerun by itself. Ruff, frontend lint and typechecking, all 56 frontend tests with one worker, and the Next.js production build passed.
 
-Public HTTPS, the live-provider scorecard, phone acceptance, and browser-closed SLA verification are pending deployment. Confirmation of the Node 20 warning fix is pending a hosted GitHub Actions run.
+The deployed release gates still include the live-provider scorecard, Android and iOS acceptance, and browser-closed SLA verification with fresh P1s. Check the hosted CI logs for the Node 20 warning fix on the release revision.

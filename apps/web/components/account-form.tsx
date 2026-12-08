@@ -8,7 +8,7 @@ import { useRouter } from "next/navigation";
 import { ArrowRight, Eye, EyeOff } from "lucide-react";
 import { postAccount } from "@/lib/account-client";
 import type { Role } from "@/lib/contracts";
-import { Button } from "./ui/button";
+import { Button, PendingLabel } from "./ui/button";
 import { AuthLayout } from "./auth-layout";
 import { BadgeIcon, useDemoEntry } from "./public-controls";
 
@@ -43,18 +43,19 @@ export function AccountForm({register = false, destination="/workspace", demoRol
   const [role,setRole] = useState("resident");
   const [visible,setVisible] = useState(false);
   const router = useRouter();
-  const [busy,setBusy] = useState(false);
+  const [pending,setPending] = useState<"submit" | "resend" | null>(null);
   const [error,setError] = useState("");
   const [verification,setVerification] = useState<{id:string; email:string} | null>(null);
   const [notice,setNotice] = useState("");
   const codeInput = useRef<HTMLInputElement>(null);
   const demo = useDemoEntry(demoRole);
-  const locked = busy || demo.busy;
+  const locked = pending !== null || demo.opening !== null;
+  const demoButton = demo.buttonProps("account");
   useEffect(() => { if (verification) codeInput.current?.focus(); }, [verification]);
 
   async function resend() {
     if (locked || !verification) return;
-    setBusy(true);
+    setPending("resend");
     setError("");
     setNotice("");
     try {
@@ -64,14 +65,15 @@ export function AccountForm({register = false, destination="/workspace", demoRol
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not request another code.");
     } finally {
-      setBusy(false);
+      setPending(null);
     }
   }
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (locked) return;
-    setBusy(true);
+    setPending("submit");
     setError("");
+    setNotice("");
     const fields = Object.fromEntries(new FormData(event.currentTarget));
     if (register && !join && !verification) fields.address_label = String(fields.address_label || "").trim() || fields.facility_name;
     try {
@@ -82,15 +84,15 @@ export function AccountForm({register = false, destination="/workspace", demoRol
         if (register && reply.status === 202) {
           const {signup_id} = await reply.json();
           setVerification({id: signup_id, email: String(fields.email)});
-          setBusy(false);
+          setPending(null);
           return;
         }
       }
-      router.replace(register && !join ? "/setup" : destination);
+      router.replace(register && !join ? (verification ? "/setup?verified=1" : "/setup") : destination);
       router.refresh();
     } catch(err) {
       setError(err instanceof Error ? err.message : "Account service unavailable.");
-      setBusy(false);
+      setPending(null);
     }
   }
   return <AuthLayout>
@@ -101,9 +103,13 @@ export function AccountForm({register = false, destination="/workspace", demoRol
         pattern="[0-9]{6}" maxLength={6} required/></label>
       {error && <p role="alert" className="error">{error}</p>}
       {notice && <p role="status">{notice}</p>}
-      <Button type="submit" disabled={locked}>Verify email</Button>
+      <Button type="submit" disabled={locked} aria-busy={pending === "submit"}>
+        {pending === "submit" ? <PendingLabel label="Verifying..."/> : "Verify email"}
+      </Button>
       <div className="auth-link-row">
-        <button type="button" className="account-link" disabled={locked} onClick={resend}>Resend code</button>
+        <button type="button" className="account-link" disabled={locked} onClick={resend} aria-busy={pending === "resend"}>
+          {pending === "resend" ? <PendingLabel label="Sending code..."/> : "Resend code"}
+        </button>
         <button type="button" className="account-link" disabled={locked} onClick={() => {
           setVerification(null); setNotice(""); setError("");
         }}>Start over</button>
@@ -124,9 +130,14 @@ export function AccountForm({register = false, destination="/workspace", demoRol
           <button type="button" aria-label={visible ? "Hide password" : "Show password"} onClick={() => setVisible(!visible)}><BadgeIcon icon={visible ? EyeOff : Eye}/></button></div>
           {register && <small id="password-hint">At least 12 characters</small>}</div>
         {error && <p role="alert" className="error">{error}</p>}
-        <Button disabled={locked} type="submit">{join ? "Join facility" : register ? "Create Your Facility Account" : "Sign In"}</Button>
+        <Button disabled={locked} type="submit" aria-busy={pending === "submit"}>
+          {pending === "submit" ? <PendingLabel label={join ? "Joining facility..." : register ? "Creating account..." : "Signing in..."}/>
+            : join ? "Join facility" : register ? "Create Your Facility Account" : "Sign In"}
+        </Button>
         <div className="or-divider">or</div>
-        <button className="button button-outline" {...demo.buttonProps} disabled={busy || demo.buttonProps.disabled}>Explore Demo Building Without Account <ArrowRight size={16} strokeWidth={1.5}/></button>
+        <button className="button button-outline" {...demoButton} disabled={locked || demoButton.disabled}>
+          {demo.opening ? <PendingLabel label="Opening demo..."/> : <>Explore Demo Building Without Account <ArrowRight size={16} strokeWidth={1.5}/></>}
+        </button>
         {demo.message && <small role="status">{demo.message}</small>}
         <Link className="account-link" href={register ? "/login" : "/register"}>{register ? "Already registered? Sign in" : "Create a facility account"}</Link>
       </form>}

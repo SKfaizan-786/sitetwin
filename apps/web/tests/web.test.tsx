@@ -66,6 +66,7 @@ it("loads a joined resident's building, floor and zone from the reporter endpoin
   expect(allowed("resident", "GET", path)).toBe(true);
   request.mockResolvedValueOnce(Response.json([{id:zone.id, building_code:"Tower-A", floor_code:"2", zone_code:"pump", label:"East pump"}]));
   render(<Workspace initialRole="resident" available={[]} signedIn facilityName="East"/>);
+  await waitFor(() => expect(screen.getByRole("button", {name:"Submit report"}).hasAttribute("disabled")).toBe(false));
   fireEvent.keyDown(screen.getByRole("combobox",{name:"Building"}),{key:"Enter"});
   fireEvent.click(await screen.findByRole("option",{name:"Tower-A"}));
   choose("Floor","2");
