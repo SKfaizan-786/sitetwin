@@ -5,7 +5,7 @@ import { useState, type FormEvent } from "react";
 import { postAccount } from "@/lib/account-client";
 import { AuthLayout } from "./auth-layout";
 import { PasswordField } from "./password-field";
-import { Button } from "./ui/button";
+import { Button, PendingLabel } from "./ui/button";
 
 export function PasswordRecovery({resetToken}: {resetToken?: string}) {
   const reset = resetToken !== undefined;
@@ -49,7 +49,10 @@ export function PasswordRecovery({resetToken}: {resetToken?: string}) {
           <label>Email<input name="email" type="email" autoComplete="email" required/></label>
         </>}
         {error && <p role="alert" className="error">{error}</p>}
-        <Button type="submit" disabled={busy}>{reset ? "Update password" : "Send reset link"}</Button>
+        <Button type="submit" disabled={busy} aria-busy={busy}>
+          {busy ? <PendingLabel label={reset ? "Updating password..." : "Sending reset link..."}/>
+            : reset ? "Update password" : "Send reset link"}
+        </Button>
       </>}
       {reset && !complete && (!resetToken || error) && <Link className="account-link" href="/forgot-password">Request a new reset link</Link>}
       <Link className="account-link" href="/login">Back to sign in</Link>

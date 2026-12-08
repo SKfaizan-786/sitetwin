@@ -59,6 +59,8 @@ it("links both account routes and starts a manager demo in one click",async()=>{
   expect(screen.getByRole("link",{name:/Sign In/}).getAttribute("href")).toBe("/login");
   expect(screen.getByRole("link",{name:/Create Your Facility Account/}).getAttribute("href")).toBe("/register");
   fireEvent.click(screen.getByRole("button",{name:/Try Live Demo Complex/}));
+  expect(screen.getByRole("button",{name:"Opening demo..."}).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("button",{name:"Launch Live Demo"}).hasAttribute("disabled")).toBe(true);
   await waitFor(()=>expect(router.push).toHaveBeenCalledWith("/workspace"));
   expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toEqual({role:"manager"});
 });
@@ -167,8 +169,26 @@ it("waits for the signup OTP before opening facility setup",async()=>{
   expect(JSON.parse(String(fetcher.mock.calls[1][1]?.body))).toEqual({action:"request-otp", signup_id:"synthetic-signup"});
   enter("Verification code", "012345");
   fireEvent.click(screen.getByRole("button", {name:"Verify email"}));
-  await waitFor(()=>expect(router.replace).toHaveBeenCalledWith("/setup"));
+  expect(screen.getByRole("button", {name:"Verifying..."}).hasAttribute("disabled")).toBe(true);
+  await waitFor(()=>expect(router.replace).toHaveBeenCalledWith("/setup?verified=1"));
   expect(JSON.parse(String(fetcher.mock.calls[2][1]?.body))).toEqual({action:"verify-otp", signup_id:"synthetic-signup", code:"012345"});
+});
+
+it("shows the verification banner on arrival and guides an empty facility back to setup", async () => {
+  window.history.replaceState(null, "", "/setup?verified=1");
+  render(<Workspace initialRole="manager" available={[]} signedIn initialSetup emailVerified/>);
+  const confirmation = "Email verified! Add your first building zone below to activate your Digital Twin.";
+  expect(screen.getByText(confirmation)).toBeTruthy();
+  expect(window.location.search).toBe("");
+
+  fireEvent.click(screen.getByRole("button", {name:"Report Incident"}));
+  expect(screen.queryByText(confirmation)).toBeNull();
+  const callout = "Configure at least one zone in Facility Setup before submitting an incident";
+  expect(screen.queryByText(callout)).toBeNull();
+  expect(screen.getByRole("button", {name:"Submit report"}).hasAttribute("disabled")).toBe(true);
+  expect(await screen.findByText(callout)).toBeTruthy();
+  expect(screen.getByRole("link", {name:"Open Facility Setup"}).getAttribute("href")).toBe("/setup");
+  expect(screen.getByRole("button", {name:"Submit report"}).hasAttribute("disabled")).toBe(true);
 });
 
 it("posts a starter zone and technician to the facility APIs",async()=>{

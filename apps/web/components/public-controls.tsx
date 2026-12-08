@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, type MouseEventHandler } from "react";
+import { useState, type MouseEvent, type MouseEventHandler } from "react";
 import { Building2, type LucideIcon } from "lucide-react";
 import type { Role } from "@/lib/contracts";
 
@@ -16,11 +16,11 @@ export function Wordmark({onClick}: {onClick?: MouseEventHandler<HTMLAnchorEleme
 
 export function useDemoEntry(role?: Role) {
   const router = useRouter();
-  const [busy, setBusy] = useState(false);
+  const [opening, setOpening] = useState<string | null>(null);
   const [error, setError] = useState("");
-  async function enter() {
-    if (busy || !role) return;
-    setBusy(true);
+  async function enter(event: MouseEvent<HTMLButtonElement>) {
+    if (opening || !role) return;
+    setOpening(event.currentTarget.value);
     setError("");
     try {
       const response = await fetch("/api/session", {
@@ -31,9 +31,10 @@ export function useDemoEntry(role?: Role) {
       router.refresh();
     } catch {
       setError("The demo could not open. Please try again.");
-      setBusy(false);
+      setOpening(null);
     }
   }
-  return {buttonProps: {type: "button" as const, disabled: busy || !role, onClick: enter}, busy,
+  return {buttonProps: (value: string) => ({type: "button" as const, value, disabled: opening !== null || !role,
+    onClick: enter, "aria-busy": opening === value}), opening,
     message: error || (!role ? "Demo access is unavailable on this deployment." : "")};
 }

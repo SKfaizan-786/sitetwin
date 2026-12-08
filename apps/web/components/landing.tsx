@@ -6,6 +6,7 @@ import { ArrowRight, AudioLines, BookOpenCheck, Building2, ClipboardList, Drople
 import type { Role } from "@/lib/contracts";
 import { BadgeIcon, useDemoEntry, Wordmark } from "./public-controls";
 import { MobileApp } from "./mobile-app";
+import { PendingLabel } from "./ui/button";
 
 function BuildingDrawing({incident}: {incident: boolean}) {
   return <svg viewBox="0 0 560 400" className="building-drawing" role="img" aria-label="Exploded architectural drawing of three connected facility floors">
@@ -66,6 +67,7 @@ const repo = "https://github.com/SKfaizan-786/sitetwin";
 
 export function Landing({demoRole}: {demoRole?: Role}) {
   const demo = useDemoEntry(demoRole);
+  const pending = <PendingLabel label="Opening demo..."/>;
   const [incident, setIncident] = useState(false);
   const scrollFrame = useRef(0);
 
@@ -121,12 +123,12 @@ export function Landing({demoRole}: {demoRole?: Role}) {
     }}/>
       <nav aria-label="Page sections"><a href="#how-it-works" onClick={scrollToSection}>How It Works</a><a href="#domains" onClick={scrollToSection}>Domains</a><a href="#judge-quickstart" onClick={scrollToSection}>Judge Quickstart</a></nav>
       <div className="nav-actions"><Link className="button button-ghost" href="/login">Sign In</Link>
-        <button className="button button-primary" {...demo.buttonProps}>Launch Live Demo</button></div>
+        <button className="button button-primary" {...demo.buttonProps("nav")}>{demo.opening === "nav" ? pending : "Launch Live Demo"}</button></div>
     </header>
     {demo.message && <aside className="demo-notice" role="status">{demo.message}</aside>}
     <section className="landing-hero"><div><h1>From field report to <em>assigned repair.</em></h1>
       <p>Turn a photo and a few seconds of sound into a work order grounded in your facility’s SOPs. Follow the response across every floor.</p>
-      <div className="button-row"><button className="button button-primary" {...demo.buttonProps}>Try Live Demo Complex <ArrowRight size={16} strokeWidth={1.5}/></button>
+      <div className="button-row"><button className="button button-primary" {...demo.buttonProps("hero")}>{demo.opening === "hero" ? pending : <>Try Live Demo Complex <ArrowRight size={16} strokeWidth={1.5}/></>}</button>
         <Link className="button button-outline" href="/register">Create Your Facility Account</Link></div></div>
       <figure className="drawing-panel"><figcaption><BadgeIcon icon={Layers3}/> Facility digital twin <small>Section view</small></figcaption>
         <div className="hero-plan"><BuildingDrawing incident={incident}/><span className="drawing-label">DEMO BUILDING</span></div>
@@ -152,10 +154,10 @@ export function Landing({demoRole}: {demoRole?: Role}) {
         {icon:ClipboardList, title:"Inspect Live MCP & SOP Trace", subtitle:"Follow the tool calls and cited SOP."},
       ].map(({icon,title,subtitle},i) => {
         const content = <><BadgeIcon icon={icon}/><span><strong>{i+1}. {title}</strong><small>{subtitle}</small></span></>;
-        return <li key={title}><button className="quick-step" {...demo.buttonProps}>{content}</button></li>;
+        return <li key={title}><button className="quick-step" {...demo.buttonProps(title)}>{demo.opening === title ? pending : content}</button></li>;
       })}</ol></section>
     <footer className="public-footer"><div><Wordmark/><p>From field report to assigned repair.</p></div>
-      <div><h3>Explore</h3><button {...demo.buttonProps}>Live Demo Complex</button><MobileApp/><a href={repo}>GitHub Repo</a><a href={repo+"/blob/main/CODEX_EVIDENCE.md"}>CODEX_EVIDENCE.md</a></div>
+      <div><h3>Explore</h3><button {...demo.buttonProps("footer")}>{demo.opening === "footer" ? pending : "Live Demo Complex"}</button><MobileApp/><a href={repo}>GitHub Repo</a><a href={repo+"/blob/main/CODEX_EVIDENCE.md"}>CODEX_EVIDENCE.md</a></div>
       <div><h3>Set up your facility</h3><Link className="button cream-cta" href="/register">Create an account <ArrowRight size={16} strokeWidth={1.5}/></Link></div>
     </footer>
   </main>;

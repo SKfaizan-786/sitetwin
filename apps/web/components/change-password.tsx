@@ -4,7 +4,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import {CheckCircle2,X} from "lucide-react";
 import {useState,type FormEvent} from "react";
 import {api} from "@/lib/api";
-import {Button} from "./ui/button";
+import {Button,PendingLabel} from "./ui/button";
 import {PasswordField} from "./password-field";
 
 export function ChangePassword() {
@@ -51,7 +51,9 @@ export function ChangePassword() {
         {error && <p role="alert" className="error">{error}</p>}
         <div className="password-actions">
           <Dialog.Close asChild><Button disabled={busy} variant="outline">Cancel</Button></Dialog.Close>
-          <Button type="submit" disabled={busy}>{busy ? "Updating…" : "Update password"}</Button>
+          <Button type="submit" disabled={busy} aria-busy={busy}>
+            {busy ? <PendingLabel label="Updating password..."/> : "Update password"}
+          </Button>
         </div>
       </form>}
     </Dialog.Content></Dialog.Portal>

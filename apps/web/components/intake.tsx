@@ -2,6 +2,7 @@
 
 import { SelectField } from "./ui/select-field";
 
+import Link from "next/link";
 import { ArrowRight, Camera, LocateFixed, Mic, Send, UploadCloud, X } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { AcousticSignature } from "./orders";
@@ -39,10 +40,12 @@ export function reportData(tag: ZoneTag, incident: string, options: {
   return data;
 }
 
-export function Intake({demo = true,onViewTwin}: {demo?: boolean;onViewTwin?:(incident:string,zone:string)=>void}) {
+export function Intake({demo = true, onConfigure, onViewTwin}: {
+  demo?: boolean; onConfigure?: () => void; onViewTwin?:(incident:string,zone:string)=>void;
+}) {
   const [photo, setPhoto] = useState<File | null>(null);
   const [preview, setPreview] = useState("");
-  const [tenantZones, setTenantZones] = useState<ReportLocation[]>([]);
+  const [tenantZones, setTenantZones] = useState<ReportLocation[] | null>(null);
   const [building, setBuilding] = useState(demo ? "demo" : "");
   const [floor, setFloor] = useState("");
   const [zoneId, setZoneId] = useState("");
@@ -69,7 +72,8 @@ export function Intake({demo = true,onViewTwin}: {demo?: boolean;onViewTwin?:(in
   const sending = useRef(false);
   const camera = useRef<HTMLInputElement>(null);
   const upload = useRef<HTMLInputElement>(null);
-  const zones = demo ? zoneSeeds : tenantZones;
+  const zones = demo ? zoneSeeds : tenantZones ?? [];
+  const noZones = !demo && tenantZones?.length === 0;
   const zone = zones.find(({id}) => id === zoneId);
   const buildings = [...new Set(zones.map(({building_code}) => building_code))];
   const floors = demo ? ["B", "G", "1", "2", "3", "T"] :
@@ -179,6 +183,8 @@ export function Intake({demo = true,onViewTwin}: {demo?: boolean;onViewTwin?:(in
   }
 
   async function loadSample(sample: (typeof samples)[number]) {
+    const target = demo ? zoneSeeds[sample.zoneIndex] : zone ?? zones[0];
+    if (!target) return;
     setLoadingSample(true);
     setError("");
     try {
@@ -195,7 +201,6 @@ export function Intake({demo = true,onViewTwin}: {demo?: boolean;onViewTwin?:(in
       setGpsMessage("");
       setWave([]);
       setDanger("");
-      const target = demo ? zoneSeeds[sample.zoneIndex] : zone ?? tenantZones[0];
       previousLocation.current ??= {building, floor, zoneId};
       setBuilding(target.building_code);
       setFloor(target.floor_code);
@@ -262,6 +267,14 @@ export function Intake({demo = true,onViewTwin}: {demo?: boolean;onViewTwin?:(in
   </section>;
 
   return <form className="intake-grid" onSubmit={send}>
+    {noZones && <div className="zone-callout">
+      <p role="status">{onConfigure ? "Configure at least one zone in Facility Setup before submitting an incident"
+        : "Ask your facility manager to configure a zone before submitting an incident."}</p>
+      {onConfigure && <Link className="button button-outline" href="/setup" onNavigate={event => {
+        event.preventDefault();
+        onConfigure();
+      }}>Open Facility Setup <ArrowRight size={16} aria-hidden="true"/></Link>}
+    </div>}
     {(busy || progress) && <TriageStepper progress={progress}/>}
     <fieldset disabled={busy || loadingSample} className="panel intake-form">
       <h2>{retake ? "Replace photo" : "Site evidence"}</h2>
@@ -283,7 +296,6 @@ export function Intake({demo = true,onViewTwin}: {demo?: boolean;onViewTwin?:(in
       </div>
       {!retake && <details className="samples">
         <summary>Test with sample sensor data</summary>
-        {!zones.length && <p>Configure a zone before loading a sample.</p>}
         <div className="button-row">{samples.map((sample) => <Button key={sample.slug} variant="outline"
           disabled={!zones.length || recording || locating} onClick={() => loadSample(sample)}>{sample.name}</Button>)}</div>
       </details>}
@@ -336,7 +348,7 @@ export function Intake({demo = true,onViewTwin}: {demo?: boolean;onViewTwin?:(in
       {error && <p role="alert" className="error">{error}</p>}
       <label>Field note <input className="field-note" type="text" maxLength={200} value={note}
         placeholder="Optional: describe what you see or hear" onChange={event=>{setNote(event.target.value);request.current=null;}}/></label>
-      <Button type="submit" disabled={busy || recording || locating}><Send size={17}/>{busy ? "Submitting…" : "Submit report"}</Button>
+      <Button type="submit" disabled={busy || recording || locating || zones.length === 0}><Send size={17}/>{busy ? "Submitting…" : "Submit report"}</Button>
     </fieldset>
   </form>;
 }

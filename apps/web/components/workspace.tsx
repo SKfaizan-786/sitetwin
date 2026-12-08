@@ -2,11 +2,11 @@
 
 import { SelectField } from "./ui/select-field";
 
-import { Activity, Building2, Camera, ClipboardList, MapPinned, ShieldCheck } from "lucide-react";
-import { useState } from "react";
+import { Activity, Building2, Camera, CheckCircle2, ClipboardList, MapPinned, ShieldCheck } from "lucide-react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { roleLabels, type Role } from "@/lib/contracts";
-import { Button } from "./ui/button";
+import { Button, PendingLabel } from "./ui/button";
 import { Intake } from "./intake";
 import { FacilitySetup } from "./facility-setup";
 import { Twin } from "./twin";
@@ -19,23 +19,37 @@ const technicianTitles: Record<string,string> = {
   hvac_ac: "HVAC Technician", civil_safety: "Civil Safety Technician",
 };
 
-export function Workspace({initialRole, available, trades=[], initialTrade, accountTrade, facilitySlug, facilityName = "Demo Building", signedIn = false, userName, initialSetup = false}: {
+export function Workspace({initialRole, available, trades=[], initialTrade, accountTrade, facilitySlug, facilityName = "Demo Building", signedIn = false, userName, initialSetup = false, emailVerified = false}: {
   initialRole: Role; trades?:string[]; initialTrade?:string; accountTrade?:string; userName?: string; initialSetup?: boolean; available: Role[]; facilitySlug?:string; facilityName?: string; signedIn?: boolean;
+  emailVerified?: boolean;
 }) {
   const [role, setRole] = useState(initialRole);
   const [trade,setTrade]=useState(initialTrade);
   const router = useRouter();
   const [view, setView] = useState<"twin"|"intake"|"setup">(initialSetup ? "setup" : "twin");
   const [target,setTarget]=useState<{incident:string;zone:string} | null>(null);
+  const [showVerification, setShowVerification] = useState(emailVerified);
+  useEffect(() => {
+    if (!showVerification) return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.has("verified")) {
+      url.searchParams.delete("verified");
+      window.history.replaceState(null, "", url);
+    }
+    const timeout = window.setTimeout(() => setShowVerification(false), 8000);
+    return () => window.clearTimeout(timeout);
+  }, [showVerification]);
+
   function navigate(next: typeof view) {
+    setShowVerification(false);
     setTarget(null); setView(next);
     window.history.replaceState(null, "", next === "setup" ? "/setup" : "/workspace");
   }
   const [error, setError] = useState("");
-  const [switching, setSwitching] = useState(false);
+  const [pending, setPending] = useState<"switch" | "sign-out" | null>(null);
   async function switchRole(choice: string) {
     const [next,nextTrade]=choice.split(":");
-    setSwitching(true); setError("");
+    setPending("switch"); setError("");
     try {
       const reply = await fetch("/api/session", {
         method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({role: next,trade:nextTrade}),
@@ -43,17 +57,19 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
       if (!reply.ok) throw new Error("Could not switch demo role.");
       setTrade(nextTrade); setRole(next as Role); navigate("twin");
     } catch (err) { setError(err instanceof Error ? err.message : "Role unavailable."); }
-    finally { setSwitching(false); }
+    finally { setPending(null); }
   }
   async function signOut() {
-    setSwitching(true); setError("");
+    setPending("sign-out"); setError("");
     try {
       const reply = await fetch("/api/session", {method: "DELETE"});
       if (!reply.ok) throw new Error();
       router.replace("/");
       router.refresh();
-    } catch { setError("Could not sign out."); }
-    finally { setSwitching(false); }
+    } catch {
+      setError("Could not sign out.");
+      setPending(null);
+    }
   }
   const twin = role === "manager" && view === "twin";
   const intake = role === "resident" || role === "guard" || (role === "manager" && view === "intake");
@@ -72,14 +88,16 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
         {role === "technician" && <span aria-current="page"><ClipboardList size={18}/>My Assigned Jobs</span>}
       </nav>
       {available.length > 0 && <label className="role-switch"><ShieldCheck size={17}/> Demo role
-        <SelectField label="Demo role" disabled={switching} value={role==="technician" && trade ? role+":"+trade : role} onValueChange={(value) => void switchRole(value as Role)}>
+        <SelectField label="Demo role" disabled={pending !== null} value={role==="technician" && trade ? role+":"+trade : role} onValueChange={(value) => void switchRole(value as Role)}>
           {!role && <option value="" disabled>Choose a role</option>}
           {available.filter(item=>item!=="technician" || !trades.length || (role==="technician" && !trade)).map((item) => <option key={item} value={item}>{roleLabels[item]}</option>)}
           {trades.map(t=><option key={t} value={"technician:"+t}>Technician · {t}</option>)}
         </SelectField>
       </label>}
       <footer className="account-actions"><MobileApp sidebar/>{signedIn && <ChangePassword/>}
-      {role && <Button className="sign-out" variant="ghost" onClick={() => void signOut()} disabled={switching}>Sign out</Button>}</footer>
+      {role && <Button className="sign-out" variant="ghost" onClick={() => void signOut()} disabled={pending !== null} aria-busy={pending === "sign-out"}>
+        {pending === "sign-out" ? <PendingLabel label="Signing out..."/> : "Sign out"}
+      </Button>}</footer>
     </aside>
     <main>
       <header className="page-header"><div>
@@ -92,8 +110,16 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
       </header>
       {error && <p role="alert" className="error">{error}</p>}
       {twin && <Twin target={target} onSetup={()=>navigate("setup")} facilityName={facilityName} demo={!signedIn}/>}
+      {view === "setup" && showVerification && <p className="verification-banner" role="status">
+        <CheckCircle2 size={19} aria-hidden="true"/>Email verified! Add your first building zone below to activate your Digital Twin.
+      </p>}
       {view==="setup" && role==="manager" && signedIn && <FacilitySetup slug={facilitySlug} onTwin={()=>navigate("twin")}/>}
-      {intake && <Intake onViewTwin={role==="manager" ? (incident,zone)=>{navigate("twin");setTarget({incident,zone});} : undefined} key={role} demo={!signedIn}/>}
+      {intake && <Intake
+        key={role}
+        demo={!signedIn}
+        onConfigure={signedIn && role === "manager" ? () => navigate("setup") : undefined}
+        onViewTwin={role === "manager" ? (incident, zone) => {navigate("twin"); setTarget({incident, zone});} : undefined}
+      />}
       {role === "technician" && <TechnicianOrders specialty={signedIn ? accountTrade : trade} key={trade}/>}
     </main>
   </div>;
