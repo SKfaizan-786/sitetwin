@@ -6,6 +6,8 @@ on:
     paths:
       - 'services/**'
       - 'packages/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
       - 'data/**'
       - 'docker/**'
       - 'docker-compose.prod.yml'
