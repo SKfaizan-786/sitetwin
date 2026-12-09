@@ -8,7 +8,7 @@ import { useTwin, streamTwin } from "@/lib/twin-store";
 import { floorLabels, statusLabels, zoneSeeds } from "@/lib/zones";
 import { CustomPlan, FloorPlan, FloorSummary } from "./floor-plan";
 import { Sheet } from "./ui/sheet";
-import { OrderDetail, readable } from "./orders";
+import { OrderDetail, RepairVerification, readable } from "./orders";
 
 const connectionLabels = {
   connecting: "Connecting", live: "Live feed", reconnecting: "Reconnecting", unavailable: "Feed unavailable",
@@ -36,7 +36,7 @@ export function Twin({facilityName = "Demo Building", demo = true, onSetup,targe
   const zoneOrders = orders.filter((order) => order.zone_id === zone?.id);
   const selectedOrder = zoneOrders.find((row) => row.id === orderId) ?? (orderId ? undefined : zoneOrders[0]);
   const waiting = orders.filter((order) => ["reported", "needs_review", "needs_retake"].includes(order.status)
-    || (order.status === "open" && !order.technician_id));
+    || (order.status === "open" && !order.technician_id) || order.repair_completed_at);
   const live = zones.length > 0 || connection === "live";
   const counts = [
     {label: "Monitored zones", value: live ? zones.length : "—", Icon: Layers3},
@@ -79,7 +79,8 @@ export function Twin({facilityName = "Demo Building", demo = true, onSetup,targe
         }).map((order) => <button key={order.id} onClick={() => visit(order.zone_id, order.id)} className="queue-item">
           <span className={"priority " + (order.priority ? "priority-" + order.priority : "")}>{order.priority ?? "Draft"}</span>
           <span><strong>{zones.find((entry) => entry.id === order.zone_id)?.label ?? "Incident"}</strong>
-          <small>{order.escalated_at ? "Escalated" : readable(order.status)}</small>{order.sla_state!=="inactive" && <span className="code-badge">{readable(order.sla_state)}</span>}</span>
+          <small>{order.escalated_at ? "Escalated" : readable(order.status)}</small>{order.sla_state!=="inactive" && <span className="code-badge">{readable(order.sla_state)}</span>}
+          <RepairVerification order={order}/></span>
         </button>)}</div>
       </section><section className="panel activity-feed"><h2>Recent activity &amp; MCP feed</h2>
         {activity.length ? <ul>{activity.map((message,index)=><li key={index}>{message}</li>)}</ul>

@@ -1,0 +1,65 @@
+name: Deploy API to EC2
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'services/**'
+      - 'packages/**'
+      - 'data/**'
+      - 'docker/**'
+      - 'docker-compose.prod.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-ec2-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Deploy main and check production health
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+          EC2_KNOWN_HOSTS: ${{ vars.EC2_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$EC2_HOST" || -z "$EC2_USER" || -z "$EC2_SSH_KEY" ]]; then
+            echo '::notice::EC2 deploy skipped because EC2_HOST, EC2_USER, or EC2_SSH_KEY is unset.'
+            exit 0
+          fi
+
+          umask 077
+          key_file=$(mktemp)
+          known_hosts=$(mktemp)
+          trap 'rm -f "$key_file" "$known_hosts"' EXIT
+          printf '%s\n' "$EC2_SSH_KEY" > "$key_file"
+          printf '%s\n' "$EC2_KNOWN_HOSTS" > "$known_hosts"
+          host_check=accept-new
+          if [[ -n "$EC2_KNOWN_HOSTS" ]]; then
+            host_check=yes
+          fi
+
+          ssh -i "$key_file" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15 \
+            -o "UserKnownHostsFile=$known_hosts" -o "StrictHostKeyChecking=$host_check" \
+            -l "$EC2_USER" -- "$EC2_HOST" bash -se <<'REMOTE'
+          set -euo pipefail
+          cd ~/sitetwin
+          git pull --ff-only origin main
+
+          compose=(docker compose --env-file .env.production -f docker-compose.prod.yml)
+          if ! docker info >/dev/null 2>&1; then
+            compose=(sudo -n "${compose[@]}")
+          fi
+          "${compose[@]}" up -d --build
+          "${compose[@]}" exec -T api alembic -c services/api/alembic.ini upgrade head
+          curl -fsS --retry 12 --retry-delay 5 --retry-all-errors --max-time 10 \
+            https://api.sitetwin.skfaizanuddin.dev/health
+          REMOTE

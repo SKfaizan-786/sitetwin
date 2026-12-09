@@ -2,7 +2,7 @@ import type { Role } from "./contracts";
 
 const id = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
 const incident = new RegExp("^incidents/" + id + "/(traces|confirm-zone|review|progress)$");
-const workOrder = new RegExp("^work-orders/" + id + "/(acknowledge|detail|thumbnail|simulate-sla-breach)$");
+const workOrder = new RegExp("^work-orders/" + id + "/(acknowledge|complete-work|detail|thumbnail|simulate-sla-breach)$");
 
 export function allowed(role: Role, method: string, path: string) {
   const reporter = role === "resident" || role === "guard" || role === "manager";
@@ -20,6 +20,7 @@ export function allowed(role: Role, method: string, path: string) {
     if (path === "facility/zones" || path === "facility/technicians") return role === "manager";
     if (path === "reports" || action === "confirm-zone") return reporter;
     if (action === "review" || orderAction === "simulate-sla-breach") return role === "manager";
+    if (orderAction === "complete-work") return role === "technician";
     return orders && orderAction === "acknowledge";
   }
   return false;

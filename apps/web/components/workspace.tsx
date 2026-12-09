@@ -18,6 +18,7 @@ const technicianTitles: Record<string,string> = {
   electrical_motor: "Electrical Technician", plumbing: "Plumber",
   hvac_ac: "HVAC Technician", civil_safety: "Civil Safety Technician",
 };
+const demoRoleOrder: Role[] = ["manager", "resident", "guard", "technician"];
 
 export function Workspace({initialRole, available, trades=[], initialTrade, accountTrade, facilitySlug, facilityName = "Demo Building", signedIn = false, userName, initialSetup = false, emailVerified = false}: {
   initialRole: Role; trades?:string[]; initialTrade?:string; accountTrade?:string; userName?: string; initialSetup?: boolean; available: Role[]; facilitySlug?:string; facilityName?: string; signedIn?: boolean;
@@ -90,7 +91,7 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
       {available.length > 0 && <label className="role-switch"><ShieldCheck size={17}/> Demo role
         <SelectField label="Demo role" disabled={pending !== null} value={role==="technician" && trade ? role+":"+trade : role} onValueChange={(value) => void switchRole(value as Role)}>
           {!role && <option value="" disabled>Choose a role</option>}
-          {available.filter(item=>item!=="technician" || !trades.length || (role==="technician" && !trade)).map((item) => <option key={item} value={item}>{roleLabels[item]}</option>)}
+          {demoRoleOrder.filter(item=>available.includes(item) && (item!=="technician" || !trades.length || (role==="technician" && !trade))).map((item) => <option key={item} value={item}>{roleLabels[item]}</option>)}
           {trades.map(t=><option key={t} value={"technician:"+t}>Technician · {t}</option>)}
         </SelectField>
       </label>}

@@ -128,6 +128,8 @@ class OrderView(IncidentView):
     reported_at: datetime
     issued_at: datetime | None
     updated_at: datetime
+    repair_completed_at: datetime | None
+    repair_note: str | None
     dispatch_ready: bool
     immediate_danger: str | None
     assessment: DecisionSummary | None
@@ -150,6 +152,10 @@ class OrderView(IncidentView):
             reported_at=utc(order.reported_at),
             updated_at=utc(order.updated_at),
             issued_at=utc(order.issued_at) if order.issued_at else None,
+            repair_completed_at=utc(order.repair_completed_at)
+            if order.repair_completed_at
+            else None,
+            repair_note=order.repair_note,
             assessment=assessment.get("summary"),
             parts=order.parts,
             part_disposition=assessment.get("part_disposition"),

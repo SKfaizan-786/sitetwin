@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Activity, Camera, CheckCircle2, Clock3, RefreshCw, Timer, Wrench } from "lucide-react";
 import type { AcousticProfile, Incident, Priority, Role, WorkOrder, WorkOrderDetail, ZoneTag } from "@/lib/contracts";
-import { acknowledge, api, confirmZone, reviewIncident, simulateSlaBreach } from "@/lib/api";
+import { acknowledge, api, completeWork, confirmZone, reviewIncident, simulateSlaBreach } from "@/lib/api";
 import { acousticPatternLabels } from "@/lib/audio";
 import { floorLabels, zoneSeeds } from "@/lib/zones";
 import { AgentTrace } from "./agent-trace";
@@ -46,11 +46,20 @@ function Countdown({order, offset = 0}: {order: WorkOrder; offset?: number}) {
   return <span className={"sla" + (late ? " sla-late" : "")}><Clock3 size={15}/>{text}</span>;
 }
 
+export function RepairVerification({order}: {order: WorkOrder}) {
+  if (!order.repair_completed_at) return null;
+  return <span className="repair-verification">
+    {order.status === "acknowledged" && <span className="verification-pill"><CheckCircle2 size={14} aria-hidden="true"/>Ready for verification</span>}
+    {order.repair_note && <span className="repair-note">{order.repair_note}</span>}
+  </span>;
+}
+
 export function OrderActions({order, tag, role, simulationEnabled, onChanged}: {
   order: WorkOrder; tag?: ZoneTag; role: Role; simulationEnabled?: boolean; onChanged?: (order?: WorkOrder) => void;
 }) {
   const [busy, setBusy] = useState("");
   const [feedback, setFeedback] = useState("");
+  const [repairNote, setRepairNote] = useState("");
   const pending = useRef(false);
   const reviewIds = useRef<Partial<Record<"rerun" | "dismiss" | "resolve", string>>>({});
   const [confirming, setConfirming] = useState<"dismiss" | "resolve" | null>(null);
@@ -73,9 +82,10 @@ export function OrderActions({order, tag, role, simulationEnabled, onChanged}: {
     (review || heldP1);
   const canRerun = isManager && (review || (heldP1 && !zoneHoldOnly));
   const canAck = issued && !order.acknowledged_at && (isManager || role === "technician");
+  const canComplete = role === "technician" && order.status === "acknowledged" && !order.repair_completed_at;
   const canSimulate = isManager && simulationEnabled && canAck && order.priority === "P1" && !order.escalated_at;
 
-  async function run(action: "confirm" | "rerun" | "dismiss" | "resolve" | "acknowledge" | "simulate") {
+  async function run(action: "confirm" | "rerun" | "dismiss" | "resolve" | "acknowledge" | "complete" | "simulate") {
     if (pending.current) return;
     pending.current = true;
     setBusy(action); setFeedback("");
@@ -84,6 +94,11 @@ export function OrderActions({order, tag, role, simulationEnabled, onChanged}: {
         const updated = await acknowledge(order.id);
         onChanged?.(updated);
         setFeedback("Acknowledgment recorded.");
+      } else if (action === "complete") {
+        const updated = await completeWork(order.id, repairNote);
+        onChanged?.(updated);
+        setRepairNote("");
+        setFeedback("Repair submitted for manager verification.");
       } else if (action === "simulate") {
         const result = await simulateSlaBreach(order.id);
         onChanged?.();
@@ -114,6 +129,12 @@ export function OrderActions({order, tag, role, simulationEnabled, onChanged}: {
       {isManager && issued && <Button variant="outline" disabled={!!busy} onClick={() => setConfirming("resolve")}>Resolve</Button>}
       {canSimulate && <Button variant="ghost" disabled={!!busy} onClick={() => run("simulate")}><Timer size={15}/>Simulate SLA Breach</Button>}
     </div>
+    {canComplete && <form className="repair-form" onSubmit={(event) => {event.preventDefault(); void run("complete");}}>
+      <label>Repair note (optional)
+        <input type="text" value={repairNote} maxLength={240} disabled={!!busy} onChange={(event) => setRepairNote(event.target.value)}/>
+      </label>
+      <Button type="submit" disabled={!!busy}><CheckCircle2 size={16}/>Mark Repair Complete</Button>
+    </form>}
     {confirming && <div ref={resolutionBox} tabIndex={-1} role="group" aria-label="Confirm incident action" className={"confirm-box "+(confirming==="resolve"?"resolution-box":"")}>
       <p>{confirming === "resolve" ? "Resolve Work Order & Clear Zone Alert?" : "Dismiss this report?"}</p>
       <div className="button-row">
@@ -205,6 +226,7 @@ export function OrderDetail({order, role, tag, offset, onChanged}: {
     {error && <p role="status" className="muted">{error} <button className="inline-action" onClick={() => setRefresh((n) => n + 1)}>Retry</button></p>}
     {tab === "operations" ? <div className="operation-sections" role={role === "manager" ? "tabpanel" : undefined}
       id={tabId + "panel-operations"} aria-labelledby={role === "manager" ? tabId + "operations" : undefined}>
+      <RepairVerification order={live}/>
       <section className="incident-card">
         <h3><Camera size={17}/> Visual Evidence</h3>
         <div className="incident-evidence">

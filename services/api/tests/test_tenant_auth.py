@@ -503,6 +503,202 @@ async def test_resend_notifications_follow_committed_assignment_and_escalation(
     assert "private provider response" not in json.dumps(events)
 
 
+@pytest.mark.parametrize(
+    ("role", "mode", "status"),
+    [
+        ("resident", "P1", "open"),
+        ("guard", "contradictory", "needs_review"),
+        ("manager", "P1", "open"),
+        ("manager", "contradictory", "needs_review"),
+    ],
+)
+async def test_report_notifications_go_to_facility_managers(
+    live, db, photo, role, mode, status
+):
+    client, model, sessions, _, settings = live
+    east, facility = await signup(client, "east")
+    await signup(client, "west")
+    await add_zone(client, east, "East pump motor")
+    async with sessions.begin() as session:
+        password_hash = await session.scalar(
+            select(User.password_hash).where(User.email == "manager-east@example.com")
+        )
+        session.add(
+            User(
+                id=uuid4(),
+                facility_id=UUID(facility["id"]),
+                name="Second Synthetic Manager",
+                email="second-manager@example.com",
+                role="manager",
+                password_hash=password_hash,
+            )
+        )
+    reporter = east
+    if role != "manager":
+        joined = await client.post(
+            f"{AUTH}/join",
+            json={
+                "name": "Synthetic Reporter",
+                "email": "reporter@example.com",
+                "password": PASSWORD,
+                "role": role,
+                "facility_slug": "east",
+            },
+        )
+        assert joined.status_code == 201, joined.text
+        reporter = bearer(joined.json()["access_token"])
+
+    model.mode = mode
+    data = fields() | ZONE | {"reporter_note": "Private fixture reporter note"}
+    payload = json_report(data, photo)
+    for _ in range(2):
+        result = await client.post(REPORTS, headers=reporter, json=payload)
+        assert result.status_code == 200, result.text
+        assert result.json()["status"] == status
+
+    repo = Repository(
+        db, PhotoStore(settings.upload_dir, settings.photo_retention_seconds)
+    )
+    notifier = EmailNotifier(settings.model_copy(update={"email_provider": "dry_run"}))
+    await notifier.drain(repo)
+    messages = list(notifier.dry_run)
+    if role == "manager":
+        assert messages == []
+        return
+
+    code = f"WO-{UUID(data['incident_id']).hex[:8].upper()}"
+    assert len(messages) == 2
+    assert {email["to"][0] for email in messages} == {
+        "manager-east@example.com",
+        "second-manager@example.com",
+    }
+    for email in messages:
+        assert code in email["subject"]
+        assert "East pump motor" in email["text"]
+        assert f"Status: {status.replace('_', ' ')}" in email["text"]
+        assert f"Severity: {'P1' if mode == 'P1' else 'Pending'}" in email["text"]
+        assert email["text"].endswith("/workspace")
+        assert "Private fixture reporter note" not in email["text"]
+
+    traces_path = f"/api/v1/incidents/{data['incident_id']}/traces"
+    if status == "needs_review":
+        model.mode = "P1"
+        rerun = await client.post(
+            traces_path.replace("/traces", "/review"),
+            headers=east,
+            json={"action": "rerun", "request_id": str(uuid4())},
+        )
+        assert rerun.json()["status"] == "open", rerun.text
+    await notifier.drain(repo)
+    assert list(notifier.dry_run) == messages
+    events = (await client.get(traces_path, headers=east)).json()
+    assert [
+        event["details"] for event in events if event["event"] == "notification.email"
+    ] == [{"kind": "incident_reported", "outcomes": {"dry_run": 2}}]
+    assert "@example.com" not in json.dumps(events)
+    assert "Private fixture reporter note" not in json.dumps(events)
+
+
+async def test_assigned_technician_completion_notifies_manager_and_streams(
+    live, db, photo
+):
+    client, _, _, _, settings = live
+    manager, _ = await signup(client, "east")
+    west, _ = await signup(client, "west")
+    await add_zone(client, manager, "East pump motor")
+    technician, _ = await add_tech(client, manager, "assigned")
+    data = fields() | ZONE
+    incident = data["incident_id"]
+    report = await client.post(REPORTS, headers=manager, json=json_report(data, photo))
+    assert report.json()["status"] == "assigned", report.text
+    other, _ = await add_tech(client, manager, "unassigned")
+    cross_tenant, _ = await add_tech(client, west, "west")
+    order_path = f"{ORDERS}/{incident}"
+    complete = f"{order_path}/complete-work"
+    review = f"/api/v1/incidents/{incident}/review"
+    resolution = {"action": "resolve", "request_id": str(uuid4())}
+    repair = {"repair_note": "  Replaced the damaged fitting.  "}
+
+    for headers, status in [
+        (manager, 403),
+        (auth("resident"), 403),
+        (other, 404),
+        (cross_tenant, 404),
+    ]:
+        assert (
+            await client.post(complete, headers=headers, json=repair)
+        ).status_code == status
+    assert (
+        await client.post(complete, headers=technician, json=repair)
+    ).status_code == 409
+    assert (
+        await client.post(f"{order_path}/acknowledge", headers=technician)
+    ).status_code == 200
+    assert (
+        await client.post(review, headers=technician, json=resolution)
+    ).status_code == 403
+    for invalid in ("x" * 241, "two\nlines"):
+        reply = await client.post(
+            complete, headers=technician, json={"repair_note": invalid}
+        )
+        assert reply.status_code == 422, reply.text
+
+    async with client.stream("GET", STREAM, headers=manager) as stream:
+        lines = stream.aiter_lines()
+        snapshot = await next_event(lines, "snapshot")
+        assert snapshot["work_orders"][0]["repair_completed_at"] is None
+        first, replay = await asyncio.gather(
+            client.post(complete, headers=technician, json=repair),
+            client.post(complete, headers=technician, json=repair),
+        )
+        assert first.status_code == replay.status_code == 200, first.text
+        completed = first.json()
+        assert replay.json()["repair_completed_at"] == completed["repair_completed_at"]
+        assert completed["status"] == "acknowledged"
+        assert completed["repair_completed_at"] == completed["updated_at"]
+        assert completed["repair_note"] == repair["repair_note"].strip()
+        event = await next_event(
+            lines, "work_order", matches=lambda item: item["id"] == incident
+        )
+        assert event == completed
+
+    repo = Repository(
+        db, PhotoStore(settings.upload_dir, settings.photo_retention_seconds)
+    )
+    notifier = EmailNotifier(settings.model_copy(update={"email_provider": "dry_run"}))
+    assert not notifier.dry_run
+    await notifier.drain(repo)
+    await notifier.drain(repo)
+    emails = [
+        email
+        for email in notifier.dry_run
+        if email["subject"].startswith("Repair ready")
+    ]
+    assert len(emails) == 1
+    assert emails[0]["to"] == ["manager-east@example.com"]
+    assert (
+        f"Technician marked {completed['display_code']} complete" in emails[0]["text"]
+    )
+    assert "please verify and click Resolve" in emails[0]["text"]
+    assert emails[0]["text"].endswith(f"/jobs/{incident}")
+    assert completed["repair_note"] not in emails[0]["text"]
+    events = (
+        await client.get(f"/api/v1/incidents/{incident}/traces", headers=manager)
+    ).json()
+    assert (
+        len([event for event in events if event["event"] == "order.repair_completed"])
+        == 1
+    )
+    assert {"kind": "repair_completed", "outcomes": {"dry_run": 1}} in [
+        event["details"] for event in events if event["event"] == "notification.email"
+    ]
+    assert completed["repair_note"] not in json.dumps(events)
+
+    closed = await client.post(review, headers=manager, json=resolution)
+    assert closed.json()["status"] == "resolved", closed.text
+    assert (await client.post(complete, headers=technician)).status_code == 409
+
+
 @pytest.mark.parametrize("role", ["resident", "guard", "technician"])
 async def test_join_facility(live, role):
     client, *_ = live

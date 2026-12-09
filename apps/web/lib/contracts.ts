@@ -28,6 +28,7 @@ export type Incident = {
 };
 export type Citation = { chunk_id: string; citation_id: string; version: string; section_anchor: string };
 export type WorkOrder = Incident & {
+  repair_completed_at: string | null; repair_note: string | null;
   display_code: string;
   zone_id: string; zone_confirmation_required: boolean; domain: string | null;
   technician_id: string | null; reported_at: string; issued_at: string | null; updated_at: string;

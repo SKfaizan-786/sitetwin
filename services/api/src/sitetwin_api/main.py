@@ -9,7 +9,7 @@ from fastapi import Depends, FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, StringConstraints
 from pydantic_ai.models import Model
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -48,6 +48,7 @@ logger = logging.getLogger(__name__)
 Reporter = Annotated[Principal, Depends(allow("resident", "guard", "manager"))]
 Manager = Annotated[Principal, Depends(allow("manager"))]
 OrderUser = Annotated[Principal, Depends(allow("manager", "technician"))]
+AssignedTechnician = Annotated[Principal, Depends(allow("technician"))]
 Internal = Annotated[Principal, Depends(allow("internal"))]
 
 
@@ -59,6 +60,15 @@ class Health(BaseModel):
 class ReviewRequest(Contract):
     request_id: UUID
     action: ReviewAction
+
+
+class CompleteWorkRequest(Contract):
+    repair_note: (
+        Annotated[
+            str, StringConstraints(max_length=240, pattern=r"^[^\x00-\x1f\x7f]*$")
+        ]
+        | None
+    ) = None
 
 
 def build_pipeline(
@@ -217,9 +227,7 @@ def create_app(
             settings,
             use_demo_geofence=principal.facility_id == DEMO_FACILITY_ID,
         )
-        run = await pipeline.repo.register(
-            prepared, principal.subject, principal.facility_id
-        )
+        run = await pipeline.repo.register(prepared, principal)
         if run:
             try:
                 await pipeline.triage(run, prepared.photo)
@@ -327,6 +335,18 @@ def create_app(
     async def acknowledge(id: UUID, principal: OrderUser) -> OrderView:
         """Acknowledge an issued order as its assigned technician or a manager."""
         order = await pipeline.repo.acknowledge(id, principal)
+        async with pipeline.repo.sessions() as session:
+            return OrderView.from_order(order, await pipeline.repo.now(session))
+
+    @app.post("/api/v1/work-orders/{order_id}/complete-work", tags=["Work orders"])
+    async def complete_work(
+        order_id: UUID,
+        principal: AssignedTechnician,
+        completion: CompleteWorkRequest | None = None,
+    ) -> OrderView:
+        """Record the assigned technician's repair for manager verification."""
+        note = (completion.repair_note or "").strip() if completion else ""
+        order = await pipeline.repo.complete_work(order_id, principal, note or None)
         async with pipeline.repo.sessions() as session:
             return OrderView.from_order(order, await pipeline.repo.now(session))
 

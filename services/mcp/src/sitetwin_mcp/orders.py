@@ -32,6 +32,7 @@ from sitetwin_facility_db.models import (
     WorkOrder,
     Zone,
 )
+from sitetwin_facility_db.notifications import queue_report_notice
 from sitetwin_mcp.errors import OperationError
 from sitetwin_mcp.transactions import (
     ACTIVE_STATUSES,
@@ -72,6 +73,7 @@ class OrderOperations:
                 utc(order.reported_at) + self.ack_targets[decision.priority]
             )
             zone.projection_dirty = True
+            await queue_report_notice(session, order)
             return CreateWorkOrderOut(
                 work_order_id=order.id,
                 zone_id=zone.id,
