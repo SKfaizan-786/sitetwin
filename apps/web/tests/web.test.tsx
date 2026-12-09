@@ -28,6 +28,7 @@ const order: WorkOrder = {
   acknowledged_at: null, escalated_at: null, sla_state: "inactive",
   zone_id: zone.id, domain: null, technician_id: null, zone_confirmation_required: true,
   reported_at: "2026-11-29T10:00:00Z", issued_at: null, updated_at: "2026-11-29T10:00:00Z",
+  repair_completed_at: null, repair_note: null,
   dispatch_ready: false, immediate_danger: null, parts: [], part_disposition: null,
   assessment: {reason: "zone_confirmation_required", citations: [], observations: [], confidence: null},
 };
@@ -263,6 +264,16 @@ describe("live digital twin", () => {
 });
 
 describe("manager and technician actions", () => {
+  it("lists Facility Manager first in the demo role picker", () => {
+    render(<Workspace initialRole="resident" available={["resident", "guard", "manager", "technician"]}
+      trades={["Electrical", "Plumbing", "HVAC", "Civil"]}/>);
+    fireEvent.keyDown(screen.getByRole("combobox", {name: "Demo role"}), {key: "Enter"});
+    expect(screen.getAllByRole("option").map(option => option.textContent)).toEqual([
+      "Facility Manager", "Resident", "Guard", "Technician · Electrical", "Technician · Plumbing",
+      "Technician · HVAC", "Technician · Civil",
+    ]);
+  });
+
   it("opens Operations by default and reveals real citations and retry details in the trace tab", async () => {
     const issued: WorkOrder = {...order, priority: "P1", status: "assigned", issued_at: order.reported_at};
     const receipt: Trace = {
@@ -338,9 +349,31 @@ describe("manager and technician actions", () => {
   it("allows a technician to acknowledge without exposing manager controls", async () => {
     request.mockResolvedValueOnce(Response.json({...order, status: "acknowledged"}));
     render(<OrderActions order={{...order, status: "assigned", issued_at: order.reported_at}} tag={zone} role="technician"/>);
+    expect(screen.queryByRole("button", {name: "Mark Repair Complete"})).toBeNull();
     expect(screen.queryByRole("button", {name: "Resolve"})).toBeNull();
     fireEvent.click(screen.getByRole("button", {name: "Acknowledge"}));
     await waitFor(() => expect(request).toHaveBeenCalledWith("/api/backend/work-orders/" + incidentId + "/acknowledge", expect.objectContaining({method: "POST"})));
+  });
+
+  it("submits a technician's repair note and shows it in manager Operations", async () => {
+    const acknowledged: WorkOrder = {...order, status: "acknowledged", issued_at: order.reported_at,
+      acknowledged_at: order.reported_at, sla_state: "acknowledged"};
+    const repaired = {...acknowledged, repair_completed_at: order.updated_at, repair_note: "Fitting replaced."};
+    request.mockImplementation(async () => Response.json(repaired));
+    const onChanged = vi.fn();
+    const {rerender} = render(<OrderActions order={acknowledged} role="technician" onChanged={onChanged}/>);
+    fireEvent.change(screen.getByRole("textbox", {name: "Repair note (optional)"}), {target: {value: " Fitting replaced. "}});
+    fireEvent.click(screen.getByRole("button", {name: "Mark Repair Complete"}));
+    await screen.findByText("Repair submitted for manager verification.");
+    expect(request).toHaveBeenCalledWith("/api/backend/work-orders/" + incidentId + "/complete-work",
+      expect.objectContaining({method: "POST", body: JSON.stringify({repair_note: repaired.repair_note})}));
+    expect(onChanged).toHaveBeenCalledWith(repaired);
+
+    rerender(<OrderDetail order={repaired} role="manager"/>);
+    expect(screen.getByText("Ready for verification")).toBeTruthy();
+    expect(screen.getByText(repaired.repair_note)).toBeTruthy();
+    expect(screen.getByRole("button", {name: "Resolve"})).toBeTruthy();
+    expect(screen.queryByRole("button", {name: "Mark Repair Complete"})).toBeNull();
   });
 
   it("lets a manager rerun an ungrounded held P1 or resolve an issued order", async () => {
@@ -366,6 +399,8 @@ describe("manager and technician actions", () => {
     expect(allowed("technician", "GET", "work-orders/" + incidentId + "/thumbnail")).toBe(true);
     expect(allowed("resident", "GET", "work-orders/" + incidentId + "/thumbnail")).toBe(false);
     expect(allowed("technician", "POST", "work-orders/" + incidentId + "/simulate-sla-breach")).toBe(false);
+    expect(allowed("technician", "POST", "work-orders/" + incidentId + "/complete-work")).toBe(true);
+    expect(allowed("manager", "POST", "work-orders/" + incidentId + "/complete-work")).toBe(false);
     expect(allowed("guard", "POST", "reports")).toBe(true);
     expect(allowed("manager", "GET", "../health")).toBe(false);
   });

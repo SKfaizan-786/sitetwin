@@ -20,12 +20,13 @@ from sitetwin_contracts.decisions import (
     ApprovedWorkOrderDecision,
 )
 from sitetwin_facility_db.models import (
-    DEMO_FACILITY_ID,
     AgentTrace,
+    EmailNotification,
     Technician,
     WorkOrder,
     Zone,
 )
+from sitetwin_facility_db.notifications import queue_report_notice
 
 INTAKE_EVENT = "intake.received"
 REVIEW_EVENT = "manager.review"
@@ -139,9 +140,9 @@ class Repository:
     async def register(
         self,
         prepared: PreparedReport,
-        reporter: str,
-        facility_id: UUID = DEMO_FACILITY_ID,
+        principal: Principal,
     ) -> Run | None:
+        facility_id = principal.facility_id
         fields = prepared.fields
         incident_id = fields.incident_id
         submission_id = fields.submission_id or incident_id
@@ -167,7 +168,8 @@ class Repository:
                         id=incident_id,
                         facility_id=facility_id,
                         zone_id=zone.id,
-                        reporter_ref=reporter,
+                        reporter_ref=principal.subject,
+                        reporter_role=principal.role,
                         evidence={},
                         reported_at=now,
                         updated_at=now,
@@ -179,7 +181,7 @@ class Repository:
             if (
                 order is None
                 or order.facility_id != facility_id
-                or order.reporter_ref != reporter
+                or order.reporter_ref != principal.subject
             ):
                 raise MissingRecord
             if order.zone_id != zone.id:
@@ -458,6 +460,8 @@ class Repository:
                 order.status = summary.branch
                 order.triaged_at = now
                 order.run_lease_until = None
+                if order.status == "needs_review":
+                    await queue_report_notice(session, order)
             else:
                 session.add(
                     AgentTrace(
@@ -516,6 +520,44 @@ class Repository:
                         },
                     )
                 )
+            return order
+
+    async def complete_work(
+        self, incident_id: UUID, principal: Principal, repair_note: str | None
+    ) -> WorkOrder:
+        async with self.write() as session:
+            _, order = await self.lock_order(
+                session, incident_id, principal.facility_id
+            )
+            if principal.role != "technician" or order.technician_id != UUID(
+                principal.subject
+            ):
+                raise MissingRecord
+            if order.status != "acknowledged":
+                raise StateConflict
+            if order.repair_completed_at is not None:
+                if order.repair_note != repair_note:
+                    raise StateConflict
+                return order
+
+            now = await self.now(session)
+            order.repair_completed_at = order.updated_at = now
+            order.repair_note = repair_note
+            session.add_all(
+                [
+                    AgentTrace(
+                        incident_id=order.id,
+                        run_id=order.run_id,
+                        event="order.repair_completed",
+                        details={"repair_completed_at": now.isoformat()},
+                    ),
+                    EmailNotification(
+                        incident_id=order.id,
+                        run_id=order.run_id,
+                        kind="repair_completed",
+                    ),
+                ]
+            )
             return order
 
     async def backdate_demo_sla(self, incident_id: UUID, facility_id: UUID) -> None:

@@ -190,6 +190,8 @@ class EmailNotifier:
     ) -> dict[str, int]:
         code = f"WO-{order.id.hex[:8].upper()}"
         location = f"{zone.building_code} / {zone.floor_code} / {zone.label}"
+        message = f"{code}\nZone: {location}\nSeverity: {order.priority or 'Pending'}\n"
+        link = self.workspace_url
         if notice.kind == "assignment":
             query = select(Technician.id, Technician.email).where(
                 Technician.facility_id == order.facility_id,
@@ -197,6 +199,10 @@ class EmailNotifier:
                 Technician.email.is_not(None),
             )
             subject = f"Assigned: {code}"
+            sops = await sop_ids(session, order)
+            message += (
+                f"SOP: {sops}\nOpen My Assigned Jobs to review and acknowledge:\n"
+            )
         else:
             query = (
                 select(User.id, User.email)
@@ -206,20 +212,23 @@ class EmailNotifier:
                 )
                 .order_by(User.id)
             )
-            subject = f"P1 SLA escalation: {code}"
+            if notice.kind == "incident_reported":
+                subject = f"New incident report: {code}"
+                status = order.status.replace("_", " ")
+                message += f"Status: {status}\nOpen the workspace to review:\n"
+                link = self.workspace_url.rstrip("/") + "/workspace"
+            elif notice.kind == "repair_completed":
+                subject = f"Repair ready for verification: {code}"
+                message += f"Technician marked {code} complete — please verify and click Resolve.\n"
+                link = self.workspace_url.rstrip("/") + f"/jobs/{order.id}"
+            else:
+                subject = f"P1 SLA escalation: {code}"
+                message += "The acknowledgement deadline passed. Open the Digital Twin to review and respond:\n"
         recipients = (await session.execute(query)).tuples().all()
         if not recipients:
             return {}
 
-        message = f"{code}\nZone: {location}\nSeverity: {order.priority}\n"
-        if notice.kind == "assignment":
-            sops = await sop_ids(session, order)
-            message += (
-                f"SOP: {sops}\nOpen My Assigned Jobs to review and acknowledge:\n"
-            )
-        else:
-            message += "The acknowledgement deadline passed. Open the Digital Twin to review and respond:\n"
-        message += self.workspace_url
+        message += link
 
         counts: Counter[Delivery] = Counter()
         for recipient_id, email in recipients:

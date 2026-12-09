@@ -22,5 +22,7 @@ export const reviewIncident = (id: string, action: ReviewAction, requestId: stri
   api<Report>("incidents/" + id + "/review", postJson({action, request_id: requestId}));
 export const acknowledge = (id: string) =>
   api<WorkOrder>("work-orders/" + id + "/acknowledge", {method: "POST"});
+export const completeWork = (id: string, note: string) =>
+  api<WorkOrder>("work-orders/" + id + "/complete-work", postJson({repair_note: note.trim() || null}));
 export const simulateSlaBreach = (id: string) =>
   api<{checked: number; escalated: number; failures: number}>("work-orders/" + id + "/simulate-sla-breach", {method: "POST"});

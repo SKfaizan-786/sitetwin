@@ -12,6 +12,7 @@ from sqlalchemy import (
     Identity,
     Index,
     Integer,
+    String,
     Text,
     UniqueConstraint,
     func,
@@ -269,6 +270,7 @@ class WorkOrder(Base):
     )
     zone_id: Mapped[UUID]
     reporter_ref: Mapped[str]
+    reporter_role: Mapped[str | None]
     evidence_revision: Mapped[int] = mapped_column(server_default="0")
     evidence: Mapped[dict] = mapped_column(JSON_VALUE)
     run_id: Mapped[UUID | None]
@@ -284,6 +286,8 @@ class WorkOrder(Base):
     issued_at: Mapped[datetime | None]
     ack_due_at: Mapped[datetime | None]
     acknowledged_at: Mapped[datetime | None]
+    repair_completed_at: Mapped[datetime | None]
+    repair_note: Mapped[str | None] = mapped_column(String(240))
     escalated_at: Mapped[datetime | None]
     reported_at: Mapped[datetime] = mapped_column(server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now())
@@ -293,7 +297,8 @@ class EmailNotification(Base):
     __tablename__ = "email_notifications"
     __table_args__ = (
         CheckConstraint(
-            "kind IN ('assignment', 'sla_escalation')", name="ck_email_kind"
+            "kind IN ('assignment', 'sla_escalation', 'incident_reported', 'repair_completed')",
+            name="ck_email_kind",
         ),
         Index(
             "ix_email_pending",
