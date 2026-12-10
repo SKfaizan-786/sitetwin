@@ -2573,6 +2573,7 @@ version = "0.1.0"
 source = { editable = "services/api" }
 dependencies = [
     { name = "alembic" },
+    { name = "anyio" },
     { name = "email-validator" },
     { name = "fastapi" },
     { name = "fastmcp" },
@@ -2589,6 +2590,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "alembic", specifier = ">=1.15,<2" },
+    { name = "anyio", specifier = ">=4,<5" },
     { name = "email-validator", specifier = ">=2,<3" },
     { name = "fastapi", specifier = ">=0.115,<1" },
     { name = "fastmcp", specifier = ">=2.14,<3" },

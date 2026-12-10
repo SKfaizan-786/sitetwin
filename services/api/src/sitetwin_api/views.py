@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Literal, Self
 from uuid import UUID
 
+from anyio import CancelScope
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, or_, select
 
@@ -11,13 +12,16 @@ from sitetwin_api.assessment import Citation, DecisionSummary
 from sitetwin_api.intake import AcousticProfile
 from sitetwin_api.repository import (
     ACTIVE_STATUSES,
+    MANUAL_ASSIGNMENT_EVENT,
+    REVIEW_EVENT,
     MissingRecord,
     Repository,
     can_simulate_sla_breach,
+    eligible_technicians,
     utc,
 )
 from sitetwin_api.settings import Principal
-from sitetwin_contracts.decisions import ApprovedPart
+from sitetwin_contracts.decisions import SLA_ESCALATED_EVENT, ApprovedPart
 from sitetwin_contracts.mcp import Domain, Priority, ZoneState
 from sitetwin_facility_db.models import (
     DEMO_FACILITY_ID,
@@ -168,6 +172,13 @@ class AssignedTechnician(BaseModel):
     trade: Domain
 
 
+class TechnicianOption(BaseModel):
+    id: UUID
+    display_name: str
+    trade: Domain
+    on_duty: bool
+
+
 class GroundedSop(Citation):
     title: str
     safety: list[str]
@@ -208,6 +219,15 @@ class LocationView(BaseModel):
     floor_code: str
     zone_code: str
     label: str
+
+
+class ReporterIncident(BaseModel):
+    incident_id: UUID
+    location: LocationView
+    reported_at: datetime
+    status: Literal[
+        "reported", "assigned", "acknowledged", "repair_complete", "resolved", "closed"
+    ]
 
 
 class OrderDetailView(OrderView):
@@ -282,6 +302,29 @@ class TraceView(BaseModel):
     created_at: datetime
 
 
+class ActivityItem(BaseModel):
+    id: int
+    order_id: UUID
+    zone_id: UUID
+    message: str
+    created_at: datetime
+
+
+class ActivityFeed(BaseModel):
+    items: list[ActivityItem]
+
+
+ACTIVITY_MESSAGES = {
+    "tool.create_work_order": "Work order issued via MCP",
+    "tool.assign_technician": "Technician dispatched via MCP",
+    MANUAL_ASSIGNMENT_EVENT: "Technician assigned by manager",
+    "order.acknowledged": "Work order acknowledged",
+    "order.repair_completed": "Repair ready for verification",
+    SLA_ESCALATED_EVENT: "SLA escalated",
+    REVIEW_EVENT: "Work order resolved",
+}
+
+
 class ReadViews:
     async def locations(self, facility_id: UUID) -> list[LocationView]:
         query = (
@@ -343,6 +386,62 @@ class ReadViews:
         async with self.repo.sessions() as session:
             order = visible_order(await session.get(WorkOrder, incident_id), principal)
             return ReportView.from_order(order)
+
+    async def reporter_incidents(
+        self, principal: Principal, limit: int, offset: int
+    ) -> list[ReporterIncident]:
+        if principal.user_id is None:
+            return []
+        query = (
+            select(
+                WorkOrder.id,
+                WorkOrder.status,
+                WorkOrder.reported_at,
+                WorkOrder.repair_completed_at,
+                Zone,
+            )
+            .join(
+                Zone,
+                and_(
+                    Zone.id == WorkOrder.zone_id,
+                    Zone.facility_id == WorkOrder.facility_id,
+                ),
+            )
+            .where(
+                WorkOrder.facility_id == principal.facility_id,
+                WorkOrder.reporter_ref == principal.subject,
+                WorkOrder.reporter_role == principal.role,
+            )
+            .order_by(WorkOrder.reported_at.desc(), WorkOrder.id)
+            .limit(limit)
+            .offset(offset)
+        )
+        async with self.repo.sessions() as session:
+            rows = await session.execute(query)
+            return [
+                ReporterIncident(
+                    incident_id=incident_id,
+                    location=LocationView.model_validate(zone, from_attributes=True),
+                    reported_at=utc(reported_at),
+                    status=reporter_status(status, repaired_at),
+                )
+                for incident_id, status, reported_at, repaired_at, zone in rows
+            ]
+
+    async def assignment_options(
+        self, incident_id: UUID, principal: Principal
+    ) -> list[TechnicianOption]:
+        async with self.repo.sessions() as session:
+            order = visible_order(await session.get(WorkOrder, incident_id), principal)
+            rows = await session.scalars(
+                eligible_technicians(order).order_by(
+                    Technician.display_name, Technician.id
+                )
+            )
+            return [
+                TechnicianOption.model_validate(tech, from_attributes=True)
+                for tech in rows
+            ]
 
     async def orders(
         self, principal: Principal, limit: int, offset: int
@@ -490,13 +589,13 @@ class ReadViews:
             ]
 
     async def stream(self, interval: float, facility_id: UUID) -> AsyncIterator[str]:
-        snapshot = await self.snapshot(facility_id)
+        snapshot = await self.stream_snapshot(facility_id)
         yield event("snapshot", snapshot)
         zones, orders = by_id(snapshot)
         elapsed = 0.0
         while True:
             await asyncio.sleep(interval)
-            snapshot = await self.snapshot(facility_id)
+            snapshot = await self.stream_snapshot(facility_id)
             next_zones, next_orders = by_id(snapshot)
             if zones.keys() - next_zones.keys() or orders.keys() - next_orders.keys():
                 yield event("snapshot", snapshot)
@@ -521,6 +620,83 @@ class ReadViews:
             if elapsed >= 15:
                 yield ": keep-alive\n\n"
                 elapsed = 0
+
+    async def stream_snapshot(self, facility_id: UUID) -> Snapshot:
+        # A disconnected client can cancel the SSE task during a database read.
+        # Let the session finish closing before the stream stops.
+        with CancelScope(shield=True):
+            return await self.snapshot(facility_id)
+
+    async def activity(self, facility_id: UUID) -> ActivityFeed:
+        query = (
+            select(AgentTrace, WorkOrder.zone_id)
+            .join(WorkOrder, WorkOrder.id == AgentTrace.incident_id)
+            .where(
+                WorkOrder.facility_id == facility_id,
+                or_(
+                    AgentTrace.event.in_(
+                        set(ACTIVITY_MESSAGES)
+                        - {"tool.assign_technician", REVIEW_EVENT}
+                    ),
+                    AgentTrace.event == "decision.evaluated",
+                    and_(
+                        AgentTrace.event == "tool.assign_technician",
+                        AgentTrace.details["outcome"].as_string() == "assigned",
+                    ),
+                    and_(
+                        AgentTrace.event == REVIEW_EVENT,
+                        AgentTrace.details["action"].as_string() == "resolve",
+                    ),
+                ),
+            )
+            .order_by(AgentTrace.id.desc())
+            .limit(60)
+        )
+        items: list[ActivityItem] = []
+        async with self.repo.sessions() as session:
+            for trace, zone_id in await session.execute(query):
+                if trace.event == "decision.evaluated":
+                    reason = trace.details.get("reason", "saved").replace("_", " ")
+                    if trace.details.get("branch") == "issue":
+                        reason = f"{trace.details.get('proposed_priority') or 'Work order'} · {reason}"
+                    message = f"Triage result · {reason}"
+                elif (
+                    trace.event == "order.acknowledged"
+                    and trace.details.get("role") == "technician"
+                ):
+                    message = "Technician acknowledged"
+                else:
+                    message = ACTIVITY_MESSAGES[trace.event]
+                if items and (
+                    items[-1].zone_id,
+                    items[-1].order_id,
+                    items[-1].message,
+                ) == (zone_id, trace.incident_id, message):
+                    continue
+                items.append(
+                    ActivityItem(
+                        id=trace.id,
+                        order_id=trace.incident_id,
+                        zone_id=zone_id,
+                        message=message,
+                        created_at=utc(trace.created_at),
+                    )
+                )
+                if len(items) == 12:
+                    break
+        return ActivityFeed(items=items)
+
+
+def reporter_status(status: Status, repaired_at: datetime | None):
+    if status == "dismissed":
+        return "closed"
+    if status == "resolved":
+        return "resolved"
+    if repaired_at:
+        return "repair_complete"
+    if status in ("assigned", "acknowledged"):
+        return status
+    return "reported"
 
 
 def triage_progress(

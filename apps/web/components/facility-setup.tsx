@@ -5,6 +5,7 @@ import { SelectField } from "./ui/select-field";
 import {useEffect,useState,type FormEvent} from "react";
 import type {Zone} from "@/lib/contracts";
 import {api} from "@/lib/api";
+import {formError} from "@/lib/form-validation";
 import {Button} from "./ui/button";
 import {PasswordField} from "./password-field";
 
@@ -52,6 +53,8 @@ export function FacilitySetup({onTwin,slug}:{slug?:string;onTwin:()=>void}) {
   async function submit(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form=event.currentTarget;
+    const validation = formError(form);
+    if (validation) { setFailure(validation); setFeedback(""); return; }
     const fields=Object.fromEntries(new FormData(form));
     const zone=step==="zones";
     const body=zone?{building_code:code(location[0]),floor_code:code(location[1]),zone_code:code(location[2]),label:location[2].trim()}:fields;
@@ -86,7 +89,7 @@ export function FacilitySetup({onTwin,slug}:{slug?:string;onTwin:()=>void}) {
         {!copyOnly && <Button variant="outline" onClick={()=>shareSignIn("share")}>
           <Share2 size={15}/>Share via WhatsApp</Button>}
         <Button variant="ghost" onClick={()=>setInvitation(null)}>Dismiss</Button></div></div>}
-    {(step==="zones" || addingTechnician) && <form key={step} className="intake-form" onSubmit={submit}><fieldset disabled={busy}>
+    {(step==="zones" || addingTechnician) && <form key={step} className="intake-form" noValidate onSubmit={submit}><fieldset disabled={busy}>
     <h2>{step==="zones"?"Add a zone":"Add a technician"}</h2>
     {step==="zones"?<><p>Choose a starter location or enter a block, floor, and zone.</p>
       <div className="button-row">{Object.entries(templates).map(([name,values])=>{

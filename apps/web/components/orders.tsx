@@ -3,16 +3,18 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Activity, Camera, CheckCircle2, Clock3, RefreshCw, Timer, Wrench } from "lucide-react";
 import type { AcousticProfile, Incident, Priority, Role, WorkOrder, WorkOrderDetail, ZoneTag } from "@/lib/contracts";
-import { acknowledge, api, completeWork, confirmZone, reviewIncident, simulateSlaBreach } from "@/lib/api";
+import { acknowledge, api, assignTechnician, completeWork, confirmZone, reviewIncident, simulateSlaBreach } from "@/lib/api";
 import { acousticPatternLabels } from "@/lib/audio";
 import { floorLabels, zoneSeeds } from "@/lib/zones";
 import { AgentTrace } from "./agent-trace";
 import { Button } from "./ui/button";
+import { SelectField } from "./ui/select-field";
 
 const active = new Set(["open", "assigned", "acknowledged"]);
 export const readable = (value: string) => value.replace(/[_.]/g, " ").replace(/^./, (first) => first.toUpperCase());
 const priorityLabels: Record<Priority, string> = {P1: "P1 Critical", P2: "P2 Urgent", P3: "P3 Routine"};
 const trades: Record<string, string> = {electrical_motor: "Electrical", plumbing: "Plumbing", hvac_ac: "HVAC", civil_safety: "Civil safety"};
+type TechnicianOption = {id: string; display_name: string; trade: string; on_duty: boolean};
 
 export function countdown(order: Pick<Incident, "ack_due_at" | "sla_state">, now: number, compact = false) {
   if (order.sla_state === "acknowledged") return "Acknowledged";
@@ -60,6 +62,11 @@ export function OrderActions({order, tag, role, simulationEnabled, onChanged}: {
   const [busy, setBusy] = useState("");
   const [feedback, setFeedback] = useState("");
   const [repairNote, setRepairNote] = useState("");
+  const [roster, setRoster] = useState<TechnicianOption[] | null>(null);
+  const [rosterFailed, setRosterFailed] = useState(false);
+  const [rosterAttempt, setRosterAttempt] = useState(0);
+  const [technicianId, setTechnicianId] = useState("");
+  const [safetyCleared, setSafetyCleared] = useState(false);
   const pending = useRef(false);
   const reviewIds = useRef<Partial<Record<"rerun" | "dismiss" | "resolve", string>>>({});
   const [confirming, setConfirming] = useState<"dismiss" | "resolve" | null>(null);
@@ -78,19 +85,38 @@ export function OrderActions({order, tag, role, simulationEnabled, onChanged}: {
   const zoneHoldOnly = order.zone_confirmation_required && !!order.domain &&
     !!order.assessment?.citations.length && order.assessment.photo_assessment === "usable";
   const canConfirm = isManager && tag && order.zone_confirmation_required &&
-    order.assessment?.reason === "zone_confirmation_required" &&
-    (review || heldP1);
+    (heldP1 || (review && order.assessment?.reason === "zone_confirmation_required"));
   const canRerun = isManager && (review || (heldP1 && !zoneHoldOnly));
   const canAck = issued && !order.acknowledged_at && (isManager || role === "technician");
   const canComplete = role === "technician" && order.status === "acknowledged" && !order.repair_completed_at;
   const canSimulate = isManager && simulationEnabled && canAck && order.priority === "P1" && !order.escalated_at;
+  const needsAssignment = isManager && issued && !order.technician_id &&
+    (order.status === "open" || order.status === "acknowledged");
+  const canAssign = needsAssignment && !order.zone_confirmation_required;
+  const chosen = roster?.some(tech => tech.id === technicianId) ? technicianId : "";
+  useEffect(() => {
+    if (!canAssign) return;
+    const abort = new AbortController();
+    api<TechnicianOption[]>("work-orders/" + order.id + "/assignment-options", {signal: abort.signal})
+      .then(rows => {
+        if (abort.signal.aborted) return;
+        if (Array.isArray(rows)) setRoster(rows);
+        else setRosterFailed(true);
+      })
+      .catch(() => { if (!abort.signal.aborted) setRosterFailed(true); });
+    return () => abort.abort();
+  }, [canAssign, order.id, order.domain, rosterAttempt]);
 
-  async function run(action: "confirm" | "rerun" | "dismiss" | "resolve" | "acknowledge" | "complete" | "simulate") {
+  async function run(action: "assign" | "confirm" | "rerun" | "dismiss" | "resolve" | "acknowledge" | "complete" | "simulate") {
     if (pending.current) return;
     pending.current = true;
     setBusy(action); setFeedback("");
     try {
-      if (action === "acknowledge") {
+      if (action === "assign") {
+        const updated = await assignTechnician(order.id, chosen, heldP1 && safetyCleared);
+        onChanged?.(updated);
+        setFeedback("Technician assigned.");
+      } else if (action === "acknowledge") {
         const updated = await acknowledge(order.id);
         onChanged?.(updated);
         setFeedback("Acknowledgment recorded.");
@@ -121,6 +147,23 @@ export function OrderActions({order, tag, role, simulationEnabled, onChanged}: {
   }
 
   return <div className="order-actions">
+    {needsAssignment && <div className="manual-assignment">
+      {order.zone_confirmation_required ? <p className="muted">Confirm the incident location before assigning a technician.</p>
+        : rosterFailed ? <p className="error" role="alert">Could not load the technician roster. <button type="button" className="inline-action" onClick={() => {
+          setRosterFailed(false); setRosterAttempt(attempt => attempt + 1);
+        }}>Retry</button></p>
+        : !roster ? <p role="status" className="muted">Loading technicians…</p>
+        : roster.length === 0 ? <p className="muted">No eligible active technicians for this work order.</p>
+        : <>
+          <label>Technician<SelectField label="Technician" required value={chosen} disabled={!!busy} onValueChange={setTechnicianId}>
+            <option value="">Select a technician</option>
+            {roster.map(tech => <option key={tech.id} value={tech.id}>{tech.display_name} · {trades[tech.trade] ?? readable(tech.trade)}{tech.on_duty ? "" : " · Off duty"}</option>)}
+          </SelectField></label>
+          {heldP1 && <label className="safety-clearance"><input type="checkbox" checked={safetyCleared} disabled={!!busy}
+            onChange={event => setSafetyCleared(event.target.checked)}/> I confirm safety clearance for technician entry.</label>}
+          <Button disabled={!!busy || !chosen || (heldP1 && !safetyCleared)} onClick={() => void run("assign")}>Assign Technician</Button>
+        </>}
+    </div>}
     <div className="button-row">
       {canConfirm && <Button disabled={!!busy} onClick={() => run("confirm")}>Confirm Zone</Button>}
       {canRerun && <Button variant="outline" disabled={!!busy} onClick={() => run("rerun")}><RefreshCw size={15}/>Rerun Review</Button>}
@@ -189,6 +232,7 @@ export function OrderDetail({order, role, tag, offset, onChanged}: {
   const [detail, setDetail] = useState<WorkOrderDetail | null>(null);
   const [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0);
+  const [actionOrder, setActionOrder] = useState<WorkOrder>();
   const [tab, setTab] = useState<"operations" | "trace">("operations");
   const tabId = useId();
   useEffect(() => {
@@ -200,8 +244,11 @@ export function OrderDetail({order, role, tag, offset, onChanged}: {
     });
     return () => abort.abort();
   }, [order.id, order.updated_at, refresh]);
-  const live = detail && Date.parse(detail.updated_at) >= Date.parse(order.updated_at) ? detail : order;
+  const live = [order, detail, actionOrder].reduce<WorkOrder>((latest, candidate) =>
+    candidate && Date.parse(candidate.updated_at) >= Date.parse(latest.updated_at) ? candidate : latest, order);
   const sops = detail?.grounded_sops ?? [];
+  const location = detail?.location;
+  const demoLocation = location?.building_code === "demo" && zoneSeeds.some(zone => zone.id === live.zone_id);
   const observations = live.assessment?.observations ?? [];
   const title = observations.length ? observations.map(readable).join(" · ") : live.immediate_danger
     ? readable(live.immediate_danger) : live.assessment ? readable(live.assessment.reason) : "Awaiting triage";
@@ -233,21 +280,29 @@ export function OrderDetail({order, role, tag, offset, onChanged}: {
           {detail?.has_photo_thumbnail ? <PhotoThumbnail key={live.updated_at} id={live.id}/>
             : <p className="muted">{detail ? "No retained photo." : "Loading evidence…"}</p>}
           <AcousticSignature profile={detail?.acoustic_profile}/>
-          {detail?.reporter_note && <div className="reporter-note"><h4>Field note</h4><p>{detail.reporter_note}</p></div>}
+          {role !== "technician" && detail?.reporter_note && <div className="reporter-note"><h4>Field note</h4><p>{detail.reporter_note}</p></div>}
         </div>
       </section>
       <section className="incident-card diagnosis">
-        <h3><Wrench size={17}/> AI Diagnosis &amp; Action Plan</h3>
+        <h3><Wrench size={17}/> {role === "technician" ? "Field Repair Brief" : "AI Diagnosis & Action Plan"}</h3>
+        {role === "technician" && <div className="field-brief">
+          <div><h4>Location</h4><p>{location ? [
+            demoLocation ? "Demo Building" : location.building_code,
+            demoLocation ? floorLabels[location.floor_code] ?? location.floor_code : location.floor_code,
+            location.label,
+          ].join(" · ") : detail ? "Location unavailable" : "Loading location…"}</p></div>
+          {detail?.reporter_note && <div><h4>Reporter Field Note</h4><p>{detail.reporter_note}</p></div>}
+        </div>}
         <div className="diagnosis-grid">
           <div><h4>Suspected Root Cause</h4><p>{title}</p>
             {observations.length > 0 && live.assessment && <small className="muted">{readable(live.assessment.reason)}
               {live.assessment.confidence != null && " · " + Math.round(live.assessment.confidence * 100) + "% confidence"}</small>}
           </div>
-          <div><h4>Assigned Technician</h4><p>{detail?.technician ? detail.technician.name + " · " + (trades[detail.technician.trade] ?? readable(detail.technician.trade))
-            : live.technician_id ? "Assignment details unavailable" : "Unassigned"}</p></div>
+          {role !== "technician" && <div><h4>Assigned Technician</h4><p>{detail?.technician ? detail.technician.name + " · " + (trades[detail.technician.trade] ?? readable(detail.technician.trade))
+            : live.technician_id ? "Updating assignment details…" : "Unassigned"}</p></div>}
         </div>
         {live.priority === "P1" && !live.dispatch_ready && active.has(live.status) &&
-          <p className="priority priority-P1">Dispatch held for verification.</p>}
+          <p className="priority priority-P1">Dispatch held — P1 safety clearance required before technician entry.</p>}
         <div><h4>SOP Safety Checklist</h4>
           {sops.some((sop) => sop.safety.length) ? <ul className="safety-checklist">{sops.flatMap((sop) => sop.safety.map((item, index) =>
             <li key={sop.chunk_id + index}><CheckCircle2 size={15}/><span>{item}</span></li>,
@@ -266,6 +321,7 @@ export function OrderDetail({order, role, tag, offset, onChanged}: {
       </section>
       <div className="job-action-bar">
       <OrderActions order={live} tag={tag} role={role} simulationEnabled={detail?.can_simulate_sla_breach} onChanged={(next) => {
+        if (next) setActionOrder(next);
         setRefresh((n) => n + 1);
         onChanged?.(next);
       }}/>

@@ -10,7 +10,6 @@ type Connection = "connecting" | "live" | "reconnecting" | "unavailable";
 
 export type TwinStore = {
   zones: Zone[]; orders: WorkOrder[]; clockOffset: number; connection: Connection;
-  activity: string[];
   selectedZone: string | null;
   selectZone: (id: string | null) => void;
   setConnection: (connection: Connection) => void;
@@ -25,7 +24,7 @@ function upsert<T extends {id: string}>(items: T[], item: T) {
 }
 
 const initial = {
-  zones: [], orders: [], activity: [], clockOffset: 0, connection: "connecting", selectedZone: null,
+  zones: [], orders: [], clockOffset: 0, connection: "connecting", selectedZone: null,
 } satisfies Omit<TwinStore, "apply" | "reset" | "selectZone" | "setConnection">;
 
 export const useTwin = create<TwinStore>((set) => ({
@@ -38,23 +37,8 @@ export const useTwin = create<TwinStore>((set) => ({
       zones: event.data.zones, orders: event.data.work_orders,
       clockOffset: Date.parse(event.data.server_time) - Date.now(), connection: "live",
     };
-    const recent = (messages:string[]) => [...messages,...state.activity].slice(0,8);
-    if (event.type === "zone") {
-      const zone=event.data;
-      const unchangedClear=zone.view_state==="clear" && state.zones.some(z=>z.id===zone.id && z.view_state==="clear");
-      return {zones:upsert(state.zones,zone), activity:unchangedClear ? state.activity : recent([zone.label+" · "+zone.view_state])};
-    }
-    const order=event.data;
-    const prior=state.orders.find(item=>item.id===order.id);
-    const messages:string[]=[];
-    if (order.escalated_at && !prior?.escalated_at) messages.push("SLA escalated");
-    if (order.acknowledged_at && !prior?.acknowledged_at) messages.push("Acknowledged");
-    if (order.technician_id && order.technician_id!==prior?.technician_id) messages.push("Dispatched");
-    for (const citation of order.assessment?.citations ?? []) {
-      if (!prior?.assessment?.citations.some(c=>c.chunk_id===citation.chunk_id)) messages.push("SOP grounded · "+citation.citation_id);
-    }
-    if (!messages.length && prior?.updated_at!==order.updated_at) messages.push(order.status.replaceAll("_"," "));
-    return {orders: upsert(state.orders, order), activity:recent(messages.map(message=>order.display_code+" · "+message))};
+    if (event.type === "zone") return {zones: upsert(state.zones, event.data)};
+    return {orders: upsert(state.orders, event.data)};
   }),
 }));
 

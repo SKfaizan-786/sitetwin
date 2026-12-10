@@ -32,7 +32,7 @@ from sitetwin_facility_db.models import (
     WorkOrder,
     Zone,
 )
-from sitetwin_facility_db.notifications import queue_report_notice
+from sitetwin_facility_db.notifications import queue_report_notice, record_assignment
 from sitetwin_mcp.errors import OperationError
 from sitetwin_mcp.transactions import (
     ACTIVE_STATUSES,
@@ -111,18 +111,14 @@ class OrderOperations:
                 technician = await _least_loaded_technician(session, order)
                 technician_id = technician.id if technician else None
                 outcome = "no_eligible_technician"
-                if technician_id is not None:
+                if technician is not None:
                     outcome = "assigned"
-                    order.technician_id = technician_id
-                    if order.status == "open":
-                        order.status = "assigned"
-                    order.updated_at = await self.transactions.now(session)
-                    technician.last_assigned_at = order.updated_at
-                    zone.projection_dirty = True
-                    session.add(
-                        EmailNotification(
-                            incident_id=order.id, run_id=order.run_id, kind="assignment"
-                        )
+                    record_assignment(
+                        session,
+                        order,
+                        zone,
+                        technician,
+                        await self.transactions.now(session),
                     )
             return AssignTechnicianOut(
                 work_order_id=order.id, outcome=outcome, technician_id=technician_id

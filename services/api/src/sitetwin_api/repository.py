@@ -26,10 +26,11 @@ from sitetwin_facility_db.models import (
     WorkOrder,
     Zone,
 )
-from sitetwin_facility_db.notifications import queue_report_notice
+from sitetwin_facility_db.notifications import queue_report_notice, record_assignment
 
 INTAKE_EVENT = "intake.received"
 REVIEW_EVENT = "manager.review"
+MANUAL_ASSIGNMENT_EVENT = "manager.assigned_technician"
 ReviewAction = Literal["rerun", "dismiss", "resolve"]
 ACTIVE_STATUSES = ("open", "assigned", "acknowledged")
 RUN_LEASE = timedelta(seconds=90)
@@ -74,6 +75,14 @@ def _has_sop_grounding(order: WorkOrder, assessment: dict, summary: dict) -> boo
         and summary.get("citations")
         and summary.get("photo_assessment") == "usable"
     )
+
+
+def eligible_technicians(order: WorkOrder):
+    query = select(Technician).where(
+        Technician.facility_id == order.facility_id,
+        Technician.active.is_(True),
+    )
+    return query.where(Technician.trade == order.domain) if order.domain else query
 
 
 @dataclass(frozen=True)
@@ -250,9 +259,10 @@ class Repository:
             if order.evidence.get("zone_confirmed"):
                 return self.claim_locked(order, zone, now)
             held_p1 = _is_held_p1(order)
-            if (order.status != "needs_review" and not held_p1) or summary.get(
-                "reason"
-            ) != "zone_confirmation_required":
+            reason = summary.get("reason")
+            if not held_p1 and (
+                order.status != "needs_review" or reason != "zone_confirmation_required"
+            ):
                 raise StateConflict
 
             # Keep the intake receipt immutable and let the new evidence revision
@@ -260,7 +270,9 @@ class Repository:
             order.evidence = {**order.evidence, "zone_confirmed": True}
             order.evidence_revision += 1
             order.updated_at = now
-            if held_p1:
+            if held_p1 and reason != "zone_confirmation_required":
+                action = None
+            elif held_p1:
                 # Legacy decisions may report the zone mismatch ahead of missing
                 # grounding. Preserve that hold unless an approved SOP is present.
                 order.dispatch_ready = _has_sop_grounding(order, assessment, summary)
@@ -492,6 +504,58 @@ class Repository:
                     details=details,
                 )
             )
+
+    async def assign_manually(
+        self,
+        incident_id: UUID,
+        principal: Principal,
+        technician_id: UUID,
+        *,
+        safety_cleared: bool,
+    ) -> WorkOrder:
+        async with self.write() as session:
+            zone, order = await self.lock_order(
+                session, incident_id, principal.facility_id
+            )
+            if order.issued_at is None or order.status not in ACTIVE_STATUSES:
+                raise StateConflict
+            if order.technician_id == technician_id:
+                return order
+            if order.technician_id is not None or order.status not in (
+                "open",
+                "acknowledged",
+            ):
+                raise StateConflict
+            if order.evidence.get(
+                "gps_status"
+            ) == "mismatch" and not order.evidence.get("zone_confirmed"):
+                raise StateConflict
+            held_p1 = _is_held_p1(order)
+            if held_p1 and not safety_cleared:
+                raise StateConflict
+
+            query = eligible_technicians(order).where(Technician.id == technician_id)
+            technician = await session.scalar(query.with_for_update())
+            if technician is None:
+                raise MissingRecord
+
+            order.dispatch_ready = True
+            order.run_lease_until = None
+            record_assignment(session, order, zone, technician, await self.now(session))
+            session.add(
+                AgentTrace(
+                    incident_id=order.id,
+                    run_id=order.run_id,
+                    event=MANUAL_ASSIGNMENT_EVENT,
+                    details={
+                        "role": principal.role,
+                        "actor_ref": principal.subject,
+                        "technician_id": str(technician_id),
+                        "safety_cleared": held_p1,
+                    },
+                )
+            )
+            return order
 
     async def acknowledge(self, incident_id: UUID, principal: Principal) -> WorkOrder:
         async with self.write() as session:

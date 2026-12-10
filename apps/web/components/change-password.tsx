@@ -4,6 +4,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import {CheckCircle2,X} from "lucide-react";
 import {useState,type FormEvent} from "react";
 import {api} from "@/lib/api";
+import {formError} from "@/lib/form-validation";
 import {Button,PendingLabel} from "./ui/button";
 import {PasswordField} from "./password-field";
 
@@ -16,6 +17,8 @@ export function ChangePassword() {
     event.preventDefault();
     if(busy) return;
     const form=event.currentTarget;
+    const validation = formError(form);
+    if (validation) { setError(validation); return; }
     const fields=Object.fromEntries(new FormData(form));
     if(fields.new_password!==fields.confirm_password) {
       setError("New password and confirm password do not match.");
@@ -44,7 +47,7 @@ export function ChangePassword() {
       {changed ? <>
         <p role="status" className="password-success"><CheckCircle2 size={16} aria-hidden="true"/>Password updated.</p>
         <div className="password-actions"><Dialog.Close asChild><Button>Done</Button></Dialog.Close></div>
-      </> : <form className="intake-form" onChange={()=>{if(error) setError("");}} onSubmit={submit}>
+      </> : <form className="intake-form" noValidate onChange={()=>{if(error) setError("");}} onSubmit={submit}>
         <PasswordField label="Current password" name="current_password" current/>
         <PasswordField label="New password" name="new_password"/>
         <PasswordField label="Confirm password" name="confirm_password" hint={false}/>

@@ -30,11 +30,14 @@ from sitetwin_api.repository import (
 )
 from sitetwin_api.settings import Principal, Settings
 from sitetwin_api.views import (
+    ActivityFeed,
     LocationView,
     OrderDetailView,
     OrderView,
     ReadViews,
+    ReporterIncident,
     ReportView,
+    TechnicianOption,
     TraceView,
     TriageProgress,
     ZoneList,
@@ -46,6 +49,7 @@ from sitetwin_facility_db.models import DEMO_FACILITY_ID
 
 logger = logging.getLogger(__name__)
 Reporter = Annotated[Principal, Depends(allow("resident", "guard", "manager"))]
+ResidentOrGuard = Annotated[Principal, Depends(allow("resident", "guard"))]
 Manager = Annotated[Principal, Depends(allow("manager"))]
 OrderUser = Annotated[Principal, Depends(allow("manager", "technician"))]
 AssignedTechnician = Annotated[Principal, Depends(allow("technician"))]
@@ -69,6 +73,11 @@ class CompleteWorkRequest(Contract):
         ]
         | None
     ) = None
+
+
+class ManualAssignmentRequest(Contract):
+    technician_id: UUID
+    safety_cleared: bool = False
 
 
 def build_pipeline(
@@ -239,6 +248,15 @@ def create_app(
             response.status_code = 202
         return result
 
+    @app.get("/api/v1/reports/mine", tags=["Reports"])
+    async def my_reports(
+        principal: ResidentOrGuard,
+        limit: Annotated[int, Query(ge=1, le=100)] = 25,
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ) -> list[ReporterIncident]:
+        """Read the current reporter's incident history within their facility."""
+        return await views.reporter_incidents(principal, limit, offset)
+
     @app.post(
         "/api/v1/incidents/{incident_id}/confirm-zone",
         tags=["Incidents"],
@@ -305,6 +323,11 @@ def create_app(
         """Read zone severity, active incidents, and UTC acknowledgement deadlines."""
         return await views.snapshot(principal.facility_id, include_orders=False)
 
+    @app.get("/api/v1/twin/activity", tags=["Twin"])
+    async def activity(principal: Manager) -> ActivityFeed:
+        """Read the facility's recent persisted work milestones."""
+        return await views.activity(principal.facility_id)
+
     @app.get(
         "/api/v1/twin/stream",
         tags=["Twin"],
@@ -349,6 +372,27 @@ def create_app(
         order = await pipeline.repo.complete_work(order_id, principal, note or None)
         async with pipeline.repo.sessions() as session:
             return OrderView.from_order(order, await pipeline.repo.now(session))
+
+    @app.post("/api/v1/work-orders/{order_id}/assign", tags=["Work orders"])
+    async def assign_work_order(
+        order_id: UUID, assignment: ManualAssignmentRequest, principal: Manager
+    ) -> OrderView:
+        """Manually dispatch an issued incident as a facility manager."""
+        order = await pipeline.repo.assign_manually(
+            order_id,
+            principal,
+            assignment.technician_id,
+            safety_cleared=assignment.safety_cleared,
+        )
+        async with pipeline.repo.sessions() as session:
+            return OrderView.from_order(order, await pipeline.repo.now(session))
+
+    @app.get("/api/v1/work-orders/{order_id}/assignment-options", tags=["Work orders"])
+    async def assignment_options(
+        order_id: UUID, principal: Manager
+    ) -> list[TechnicianOption]:
+        """List eligible technicians for the manager's order without contact details."""
+        return await views.assignment_options(order_id, principal)
 
     @app.get("/api/v1/work-orders/{id}/detail", tags=["Work orders"])
     async def order_detail(id: UUID, principal: OrderUser) -> OrderDetailView:
