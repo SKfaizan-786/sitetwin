@@ -4,6 +4,8 @@ import { SelectField } from "./ui/select-field";
 
 import { Activity, ClipboardCheck, Layers3, Radio, ShieldAlert } from "lucide-react";
 import { useEffect, useState } from "react";
+import { api } from "@/lib/api";
+import type { ActivityItem, WorkOrderDetail } from "@/lib/contracts";
 import { useTwin, streamTwin } from "@/lib/twin-store";
 import { floorLabels, statusLabels, zoneSeeds } from "@/lib/zones";
 import { CustomPlan, FloorPlan, FloorSummary } from "./floor-plan";
@@ -21,9 +23,14 @@ const floorFilters = [
 ];
 
 export function Twin({facilityName = "Demo Building", demo = true, onSetup,target}: {facilityName?: string; demo?: boolean; onSetup?:()=>void;target?:{incident:string;zone:string}|null}) {
-  const {zones, orders, activity, selectedZone, selectZone, clockOffset, connection} = useTwin();
+  const {zones, orders, selectedZone, selectZone, clockOffset, connection} = useTwin();
+  const [activity, setActivity] = useState<ActivityItem[]>([]);
+  const [activityError, setActivityError] = useState(false);
   const [orderId, setOrderId] = useState<string | null>(target?.incident ?? null);
   const [floorFilter, setFloorFilter] = useState(0);
+  const [archivedOrder, setArchivedOrder] = useState<WorkOrderDetail | null>(null);
+  const [orderError, setOrderError] = useState<string | null>(null);
+  const [orderAttempt, setOrderAttempt] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
     useTwin.getState().reset();
@@ -32,9 +39,37 @@ export function Twin({facilityName = "Demo Building", demo = true, onSetup,targe
     return () => controller.abort();
   }, [target]);
 
+  useEffect(() => {
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function refresh() {
+      try {
+        const feed = await api<{items: ActivityItem[]}>("twin/activity", {signal: abort.signal});
+        if (!abort.signal.aborted && Array.isArray(feed?.items)) { setActivity(feed.items); setActivityError(false); }
+      } catch {
+        if (!abort.signal.aborted) setActivityError(true);
+      } finally {
+        if (!abort.signal.aborted) timer = setTimeout(refresh, 4000);
+      }
+    }
+    void refresh();
+    return () => { abort.abort(); clearTimeout(timer); };
+  }, []);
+
   const zone = zones.find((row) => row.id === selectedZone) ?? (demo ? zoneSeeds.find((row) => row.id === selectedZone) : undefined);
   const zoneOrders = orders.filter((order) => order.zone_id === zone?.id);
-  const selectedOrder = zoneOrders.find((row) => row.id === orderId) ?? (orderId ? undefined : zoneOrders[0]);
+  const liveOrder = zoneOrders.find((row) => row.id === orderId);
+  const archived = archivedOrder?.id === orderId ? archivedOrder : null;
+  const selectedOrder = liveOrder ?? (orderId ? archived : zoneOrders[0]);
+  const drawerOrders = archived && !liveOrder ? [...zoneOrders, archived] : zoneOrders;
+  useEffect(() => {
+    if (!selectedZone || !orderId || liveOrder) return;
+    const abort = new AbortController();
+    api<WorkOrderDetail>("work-orders/" + orderId + "/detail", {signal: abort.signal})
+      .then(detail => { if (!abort.signal.aborted) setArchivedOrder(detail); })
+      .catch(() => { if (!abort.signal.aborted) setOrderError(orderId); });
+    return () => abort.abort();
+  }, [liveOrder, orderId, selectedZone, orderAttempt]);
   const waiting = orders.filter((order) => ["reported", "needs_review", "needs_retake"].includes(order.status)
     || (order.status === "open" && !order.technician_id) || order.repair_completed_at);
   const live = zones.length > 0 || connection === "live";
@@ -46,6 +81,9 @@ export function Twin({facilityName = "Demo Building", demo = true, onSetup,targe
   ];
 
   function visit(zoneId: string, incidentId?: string) {
+    setOrderError(null);
+    if (orderId !== incidentId) setArchivedOrder(null);
+    if (orderError === incidentId) setOrderAttempt(attempt => attempt + 1);
     setOrderId(incidentId ?? null); selectZone(zoneId);
   }
   return <>
@@ -83,14 +121,20 @@ export function Twin({facilityName = "Demo Building", demo = true, onSetup,targe
           <RepairVerification order={order}/></span>
         </button>)}</div>
       </section><section className="panel activity-feed"><h2>Recent activity &amp; MCP feed</h2>
-        {activity.length ? <ul>{activity.map((message,index)=><li key={index}>{message}</li>)}</ul>
-          : <p className="muted">{connection==="live"?"Live standby · Waiting for the first event.":connectionLabels[connection]}</p>}
+        {activityError && <p className="muted" role="status">Could not refresh activity. Retrying shortly.</p>}
+        {activity.length ? <ul>{activity.map(item => <li key={item.id}>
+          <button className="activity-item" type="button" onClick={() => visit(item.zone_id, item.order_id)}>
+            <span><strong>{item.message}</strong><small>{zones.find(entry => entry.id === item.zone_id)?.label ?? "Incident"} · WO-{item.order_id.slice(0, 8).toUpperCase()}</small></span>
+            <time dateTime={item.created_at} title={new Date(item.created_at).toLocaleString()}>{new Date(item.created_at).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})}</time>
+          </button>
+        </li>)}</ul>
+          : !activityError && <p className="muted">{connection==="live"?"Live standby · Waiting for the first event.":connectionLabels[connection]}</p>}
       </section></aside>
     </div>
     {zone && <Sheet title={zone.label} description={demo ? (floorLabels[zone.floor_code] ?? zone.floor_code) + " · " + facilityName : zone.building_code + " / " + zone.floor_code + " · " + facilityName} onClose={() => selectZone(null)}>
-      {!selectedOrder && <p className="muted">No active work orders or reports in this zone.</p>}
-      {zoneOrders.length > 1 && <label>Incident<SelectField label="Incident" value={selectedOrder?.id} onValueChange={(value) => setOrderId(value)}>
-        {zoneOrders.map((entry) => <option key={entry.id} value={entry.id}>{entry.priority ?? "Draft"} · {readable(entry.status)} · {entry.display_code}</option>)}
+      {!selectedOrder && <p className="muted" role="status">{orderId ? (orderError === orderId ? "Could not open this incident." : "Loading incident…") : "No active work orders or reports in this zone."}</p>}
+      {drawerOrders.length > 1 && <label>Incident<SelectField label="Incident" value={selectedOrder?.id ?? ""} onValueChange={setOrderId}>
+        {drawerOrders.map((entry) => <option key={entry.id} value={entry.id}>{entry.priority ?? "Draft"} · {readable(entry.status)} · {entry.display_code}</option>)}
       </SelectField></label>}
       {selectedOrder && <OrderDetail key={selectedOrder.id} order={selectedOrder} role="manager" tag={zone} offset={clockOffset}/>}
     </Sheet>}

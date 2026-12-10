@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { postAccount } from "@/lib/account-client";
+import { formError } from "@/lib/form-validation";
 import { AuthLayout } from "./auth-layout";
 import { PasswordField } from "./password-field";
 import { Button, PendingLabel } from "./ui/button";
@@ -16,6 +17,8 @@ export function PasswordRecovery({resetToken}: {resetToken?: string}) {
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
+    const validation = formError(event.currentTarget);
+    if (validation) { setError(validation); return; }
     const fields = new FormData(event.currentTarget);
     if (reset && fields.get("new_password") !== fields.get("confirm_password")) {
       setError("Passwords do not match.");
@@ -35,7 +38,7 @@ export function PasswordRecovery({resetToken}: {resetToken?: string}) {
   }
 
   return <AuthLayout>
-    <form className="intake-form" onSubmit={submit}>
+    <form className="intake-form" noValidate onSubmit={submit}>
       <h1>{reset ? "Reset your password" : "Forgot your password?"}</h1>
       {complete ? <p role="status">{reset ? "Password updated. You can now sign in with your new password."
         : "If an account exists for that email, we’ll send a reset link."}</p>

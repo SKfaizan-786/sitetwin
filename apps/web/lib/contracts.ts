@@ -5,6 +5,7 @@ export const roleLabels: Record<Role, string> = {
 };
 
 export type ZoneTag = { building_code: string; floor_code: string; zone_code: string };
+export type Location = ZoneTag & {id: string; label: string};
 export type ZoneState = "clear" | "routine" | "urgent" | "critical" | "escalated";
 export type OrderStatus = "reported" | "needs_retake" | "needs_review" | "open" | "assigned" | "acknowledged" | "resolved" | "dismissed";
 export type Priority = "P1" | "P2" | "P3";
@@ -20,6 +21,10 @@ export type Report = {
   incident_id: string; evidence_revision: number; status: OrderStatus; priority: Priority | null;
   branch: "processing" | "needs_retake" | "manager_review" | "work_order" | "closed";
   reason: string | null; zone_confirmation_required: boolean;
+};
+export type ReporterIncident = {
+  incident_id: string; location: Location; reported_at: string;
+  status: "reported" | "assigned" | "acknowledged" | "repair_complete" | "resolved" | "closed";
 };
 export type Incident = {
   id: string; status: OrderStatus; priority: Priority | null; ack_due_at: string | null;
@@ -57,6 +62,9 @@ export type Zone = ZoneTag & {
   view_version: number; updated_at: string; active_incidents: Incident[];
 };
 export type Snapshot = { server_time: string; zones: Zone[]; work_orders: WorkOrder[] };
+export type ActivityItem = {
+  id: number; order_id: string; zone_id: string; message: string; created_at: string;
+};
 export type Trace = {
   id: number; incident_id: string; run_id: string | null; event: string;
   tool_name: string | null; idempotency_key: string | null; details: Record<string, unknown>; created_at: string;

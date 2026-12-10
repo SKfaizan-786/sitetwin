@@ -1,10 +1,12 @@
 import { choose } from "./select-helper";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Workspace } from "@/components/workspace";
 import { Intake } from "@/components/intake";
 import { OrderActions, OrderDetail } from "@/components/orders";
 import { FloorPlan } from "@/components/floor-plan";
+import { TriageStepper } from "@/components/triage-progress";
+import { Twin } from "@/components/twin";
 import { acousticFeatures, captureAudio, captureGps } from "@/lib/audio";
 import type { Trace, WorkOrder } from "@/lib/contracts";
 import { allowed } from "@/lib/proxy-policy";
@@ -264,6 +266,86 @@ describe("live digital twin", () => {
 });
 
 describe("manager and technician actions", () => {
+  it("lets the manager select an eligible technician after recording P1 safety clearance", async () => {
+    const held: WorkOrder = {...order, status: "open", priority: "P1", domain: "plumbing", issued_at: order.reported_at,
+      zone_confirmation_required: false, assessment: {...order.assessment!, reason: "critical_reported"}};
+    const techId = "0c6da73c-33fb-45ad-b7b9-29edfec18a35";
+    const assigned = {...held, status: "assigned", technician_id: techId, dispatch_ready: true};
+    request.mockImplementation(async input => {
+      const url = String(input);
+      if (url.endsWith("/assignment-options")) return Response.json([{id: techId, display_name: "Sample Plumber", trade: "plumbing", on_duty: true}]);
+      if (url.endsWith("/assign")) return Response.json(assigned);
+      return Response.json({...held, grounded_sops: []});
+    });
+    render(<OrderDetail order={held} role="manager"/>);
+    expect(screen.getByText("Dispatch held — P1 safety clearance required before technician entry.")).toBeTruthy();
+    await screen.findByRole("combobox", {name: "Technician"});
+    choose("Technician", "Sample Plumber · Plumbing");
+    const submit = screen.getByRole<HTMLButtonElement>("button", {name: "Assign Technician"});
+    expect(submit.disabled).toBe(true);
+    fireEvent.click(screen.getByRole("checkbox", {name: /confirm safety clearance/i}));
+    fireEvent.click(submit);
+    await screen.findByText("Technician assigned.");
+    expect(request).toHaveBeenCalledWith("/api/backend/work-orders/" + incidentId + "/assign",
+      expect.objectContaining({method: "POST", body: JSON.stringify({technician_id: techId, safety_cleared: true})}));
+    expect(screen.queryByText(/Dispatch held —/)).toBeNull();
+  });
+
+  it("shows the technician's field repair brief with the exact location, reporter note and SOP guidance", async () => {
+    const assigned: WorkOrder = {...order, status: "assigned", priority: "P1", issued_at: order.reported_at};
+    request.mockResolvedValue(Response.json({
+      ...assigned, location: {building_code: "Tower-A", floor_code: "B2", label: "South riser"},
+      reporter_note: "Water came through the riser.",
+      grounded_sops: [{chunk_id: "chunk-1", safety: ["Confirm isolation."], common_spares: ["Coupling."]}],
+    }));
+    render(<OrderDetail order={assigned} role="technician"/>);
+    expect(screen.getByRole("heading", {name: "Field Repair Brief"})).toBeTruthy();
+    expect(await screen.findByText("Tower-A · B2 · South riser")).toBeTruthy();
+    expect(screen.getByText("Reporter Field Note")).toBeTruthy();
+    expect(screen.getByText("Water came through the riser.")).toBeTruthy();
+    expect(screen.getByText("Confirm isolation.")).toBeTruthy();
+    expect(screen.getByText("Coupling.")).toBeTruthy();
+    expect(screen.queryByText("Assigned Technician")).toBeNull();
+    expect(screen.queryByRole("button", {name: "Assign Technician"})).toBeNull();
+  });
+
+  it.each(["resident", "guard"] as const)("shows a signed-in %s their reports without opening the twin", async role => {
+    request.mockImplementation(async url => String(url).includes("reports/mine?") ? Response.json([
+      {incident_id: incidentId, location: {...zone, label: "South riser"}, reported_at: order.reported_at, status: "repair_complete"},
+    ]) : Response.json([]));
+    render(<Workspace initialRole={role} available={[]} signedIn facilityName="East"/>);
+    fireEvent.click(screen.getByRole("button", {name: "My Reports"}));
+    expect(screen.getByRole("heading", {name: "My Reports"})).toBeTruthy();
+    expect(await screen.findByText("South riser")).toBeTruthy();
+    expect(screen.getByText("Repair Complete")).toBeTruthy();
+    expect(screen.queryByRole("button", {name: "Digital Twin"})).toBeNull();
+    expect(request.mock.calls.some(([url]) => String(url).includes("twin/"))).toBe(false);
+  });
+
+  it("labels bypassed sensors for an explicit P1 emergency even after assignment", () => {
+    const {rerender} = render(<TriageStepper progress={null} reason="critical_reported" issued/>);
+    expect(screen.getByText("Bypassed (P1 emergency fast-path)")).toBeTruthy();
+    rerender(<TriageStepper progress={null} issued reason="critical_visible"/>);
+    expect(screen.queryByText("Bypassed (P1 emergency fast-path)")).toBeNull();
+  });
+
+  it("opens a resolved incident from its persisted activity row", async () => {
+    request.mockImplementation(async url => {
+      if (String(url).endsWith("twin/stream")) return new Response(null, {status: 403});
+      if (String(url).endsWith("twin/activity")) return Response.json({items: [
+        {id: 1, order_id: incidentId, zone_id: zone.id, message: "Work order resolved", created_at: order.updated_at},
+      ]});
+      return Response.json({...order, status: "resolved", grounded_sops: []});
+    });
+    render(<Twin/>);
+    act(() => {
+      useTwin.getState().apply({type: "snapshot", data: {zones: [zone], work_orders: [], server_time: order.updated_at}});
+    });
+    fireEvent.click(await screen.findByRole("button", {name: /Work order resolved/}));
+    const drawer = await screen.findByRole("dialog");
+    expect(await within(drawer).findByText(order.display_code)).toBeTruthy();
+  });
+
   it("lists Facility Manager first in the demo role picker", () => {
     render(<Workspace initialRole="resident" available={["resident", "guard", "manager", "technician"]}
       trades={["Electrical", "Plumbing", "HVAC", "Civil"]}/>);
@@ -377,7 +459,8 @@ describe("manager and technician actions", () => {
   });
 
   it("lets a manager rerun an ungrounded held P1 or resolve an issued order", async () => {
-    request.mockResolvedValueOnce(Response.json({...order, status: "resolved"}));
+    request.mockImplementation(async url => String(url).endsWith("/assignment-options")
+      ? Response.json([]) : Response.json({...order, status: "resolved"}));
     render(<OrderActions order={{
       ...order, status: "open", priority: "P1", issued_at: order.reported_at,
       zone_confirmation_required: false, assessment: {...order.assessment!, reason: "sop_unavailable"},
@@ -387,10 +470,17 @@ describe("manager and technician actions", () => {
     fireEvent.click(screen.getByRole("button", {name: "Resolve"}));
     fireEvent.click(screen.getByRole("button", {name: "Confirm Resolution"}));
     await screen.findByText("Incident closed.");
-    expect(JSON.parse(String(request.mock.calls[0][1]?.body)).action).toBe("resolve");
+    const review = request.mock.calls.find(([url]) => String(url).endsWith("/review"));
+    expect(JSON.parse(String(review?.[1]?.body)).action).toBe("resolve");
   });
 
   it("keeps internal, unknown, and manager-only routes outside other roles", () => {
+    expect(allowed("manager", "GET", "twin/activity")).toBe(true);
+    expect(allowed("resident", "GET", "twin/activity")).toBe(false);
+    expect(allowed("manager", "POST", "work-orders/" + incidentId + "/assign")).toBe(true);
+    expect(allowed("technician", "POST", "work-orders/" + incidentId + "/assign")).toBe(false);
+    expect(allowed("guard", "GET", "reports/mine")).toBe(true);
+    expect(allowed("technician", "GET", "reports/mine")).toBe(false);
     expect(allowed("manager", "GET", "twin/stream")).toBe(true);
     expect(allowed("manager", "POST", "sla/sweep")).toBe(false);
     expect(allowed("technician", "POST", "incidents/" + incidentId + "/review")).toBe(false);

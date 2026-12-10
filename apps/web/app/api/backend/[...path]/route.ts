@@ -20,7 +20,7 @@ async function proxy(request: Request, context: {params: Promise<{path: string[]
   }
 
   const url = backendUrl(path);
-  if (path === "work-orders") {
+  if (path === "work-orders" || path === "reports/mine") {
     const query = new URL(request.url).searchParams;
     for (const key of ["limit", "offset"]) {
       const value = query.get(key);

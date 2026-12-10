@@ -7,6 +7,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowRight, Eye, EyeOff } from "lucide-react";
 import { postAccount } from "@/lib/account-client";
+import { formError } from "@/lib/form-validation";
 import type { Role } from "@/lib/contracts";
 import { Button, PendingLabel } from "./ui/button";
 import { AuthLayout } from "./auth-layout";
@@ -71,6 +72,8 @@ export function AccountForm({register = false, destination="/workspace", demoRol
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (locked) return;
+    const validation = formError(event.currentTarget);
+    if (validation) { setError(validation); return; }
     setPending("submit");
     setError("");
     setNotice("");
@@ -96,11 +99,11 @@ export function AccountForm({register = false, destination="/workspace", demoRol
     }
   }
   return <AuthLayout>
-    {verification ? <form key="verification" className="intake-form auth-verify" onSubmit={submit}>
+    {verification ? <form key="verification" className="intake-form auth-verify" noValidate onSubmit={submit}>
       <h1>Verify your email</h1>
       <p>Enter the 6-digit code sent to <strong>{verification.email}</strong>.</p>
       <label>Verification code<input ref={codeInput} name="code" autoComplete="one-time-code" inputMode="numeric"
-        pattern="[0-9]{6}" maxLength={6} required/></label>
+        pattern="[0-9]{6}" title="Enter the 6-digit verification code." maxLength={6} required/></label>
       {error && <p role="alert" className="error">{error}</p>}
       {notice && <p role="status">{notice}</p>}
       <Button type="submit" disabled={locked} aria-busy={pending === "submit"}>
@@ -115,11 +118,12 @@ export function AccountForm({register = false, destination="/workspace", demoRol
         }}>Start over</button>
       </div>
     </form> :
-      <form className="intake-form" onSubmit={submit}><h1>{join ? "Join your facility" : register ? "Create your facility" : "Sign in"}</h1>
+      <form className="intake-form" noValidate onSubmit={submit}><h1>{join ? "Join your facility" : register ? "Create your facility" : "Sign in"}</h1>
         {register && <div className="floor-filters">{["Create a Facility (Manager)", "Join a Facility"].map((label,i) =>
           <button type="button" key={label} disabled={locked} aria-pressed={join === Boolean(i)} onClick={() => {setJoin(Boolean(i));setError("");}}>{label}</button>)}</div>}
         {register && <><label>Your name<input required name="name" autoComplete="name" maxLength={160}/></label>
-          {join ? <><label>Facility Join Code<input required name="facility_slug" maxLength={80}/></label>
+          {join ? <><div><label>Facility Join Code<input required name="facility_slug" maxLength={80} aria-describedby="join-code-hint"/></label>
+            <small className="muted" id="join-code-hint">Ask your building manager for your Facility Join Code, or try the live demo without one.</small></div>
             <label>Role<SelectField label="Role" name="role" value={role} onValueChange={value=>setRole(value)}><option value="resident">Resident</option><option value="guard">Guard</option><option value="technician">Technician</option></SelectField></label>
             {role === "technician" && <label>Trade<SelectField label="Trade" name="trade"><option value="electrical_motor">Electrical / motor</option><option value="plumbing">Plumbing</option><option value="hvac_ac">HVAC / AC</option><option value="civil_safety">Civil safety</option></SelectField></label>}</> : <FacilityFields/>}</>}
         <label>{register && !join ? "Work email" : "Email"}<input required type="email" autoComplete="username" name="email"/></label>

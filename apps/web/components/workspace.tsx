@@ -13,6 +13,7 @@ import { Twin } from "./twin";
 import { ChangePassword } from "./change-password";
 import { MobileApp } from "./mobile-app";
 import { TechnicianOrders } from "./orders";
+import { MyReports } from "./my-reports";
 
 const technicianTitles: Record<string,string> = {
   electrical_motor: "Electrical Technician", plumbing: "Plumber",
@@ -27,7 +28,7 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
   const [role, setRole] = useState(initialRole);
   const [trade,setTrade]=useState(initialTrade);
   const router = useRouter();
-  const [view, setView] = useState<"twin"|"intake"|"setup">(initialSetup ? "setup" : "twin");
+  const [view, setView] = useState<"twin"|"intake"|"setup"|"reports">(initialSetup ? "setup" : "twin");
   const [target,setTarget]=useState<{incident:string;zone:string} | null>(null);
   const [showVerification, setShowVerification] = useState(emailVerified);
   useEffect(() => {
@@ -73,7 +74,9 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
     }
   }
   const twin = role === "manager" && view === "twin";
-  const intake = role === "resident" || role === "guard" || (role === "manager" && view === "intake");
+  const reporter = role === "resident" || role === "guard";
+  const reports = signedIn && reporter && view === "reports";
+  const intake = (reporter && !reports) || (role === "manager" && view === "intake");
   return <div className="workspace">
     <aside className="sidebar">
       <div className="brand"><div className="brand-symbol"><Building2 size={23}/></div><span>SiteTwin<small>Facility operations</small></span></div>
@@ -85,7 +88,10 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
           <button aria-current={intake ? "page" : undefined} onClick={() => navigate("intake")}><Camera size={18}/>Report Incident</button>
           {signedIn && <button aria-current={view==="setup"?"page":undefined} onClick={()=>navigate("setup")}><Building2 size={18}/>Facility Setup</button>}
         </>}
-        {(role === "resident" || role === "guard") && <span aria-current="page"><Camera size={18}/>Report Incident</span>}
+        {reporter && (signedIn ? <>
+          <button aria-current={intake ? "page" : undefined} onClick={() => navigate("intake")}><Camera size={18}/>Report Incident</button>
+          <button aria-current={reports ? "page" : undefined} onClick={() => navigate("reports")}><ClipboardList size={18}/>My Reports</button>
+        </> : <span aria-current="page"><Camera size={18}/>Report Incident</span>)}
         {role === "technician" && <span aria-current="page"><ClipboardList size={18}/>My Assigned Jobs</span>}
       </nav>
       {available.length > 0 && <label className="role-switch"><ShieldCheck size={17}/> Demo role
@@ -102,9 +108,9 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
     </aside>
     <main>
       <header className="page-header"><div>
-        {role && <div className="breadcrumb">{facilityName} <span>/</span> {view === "setup" ? "Facility Setup" : twin ? "Digital Twin" : intake ? "Report Incident" : "My Assigned Jobs"}</div>}
-        <h1>{view === "setup" ? "Facility Setup" : twin ? "Digital Twin" : intake ? "Report an Incident" : role === "technician" ? "My Assigned Jobs" : "SiteTwin Workspace"}</h1>
-        <p>{view === "setup" ? "Configure your locations and shared maintenance team." : twin ? "Monitor facility conditions and act on live incidents." : intake ? "Capture evidence and tag the location to begin triage." :
+        {role && <div className="breadcrumb">{facilityName} <span>/</span> {view === "setup" ? "Facility Setup" : twin ? "Digital Twin" : intake ? "Report Incident" : reports ? "My Reports" : "My Assigned Jobs"}</div>}
+        <h1>{view === "setup" ? "Facility Setup" : twin ? "Digital Twin" : intake ? "Report an Incident" : reports ? "My Reports" : role === "technician" ? "My Assigned Jobs" : "SiteTwin Workspace"}</h1>
+        <p>{view === "setup" ? "Configure your locations and shared maintenance team." : twin ? "Monitor facility conditions and act on live incidents." : intake ? "Capture evidence and tag the location to begin triage." : reports ? "Track the incidents you submitted." :
           role === "technician" ? (signedIn ? [userName,accountTrade?.replaceAll("_"," ")].filter(Boolean).join(" · ") : trade ? "Demo "+trade+" Technician · "+trade : "Review your assigned jobs.") : "Sign in to access your facility."}</p>
       </div>
       {twin && <Button variant="outline" onClick={() => navigate("intake")}><Camera size={17}/>Report incident</Button>}
@@ -115,12 +121,13 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
         <CheckCircle2 size={19} aria-hidden="true"/>Email verified! Add your first building zone below to activate your Digital Twin.
       </p>}
       {view==="setup" && role==="manager" && signedIn && <FacilitySetup slug={facilitySlug} onTwin={()=>navigate("twin")}/>}
-      {intake && <Intake
+      {(reporter || intake) && <div hidden={reports}><Intake
         key={role}
         demo={!signedIn}
         onConfigure={signedIn && role === "manager" ? () => navigate("setup") : undefined}
         onViewTwin={role === "manager" ? (incident, zone) => {navigate("twin"); setTarget({incident, zone});} : undefined}
-      />}
+      /></div>}
+      {reports && <MyReports/>}
       {role === "technician" && <TechnicianOrders specialty={signedIn ? accountTrade : trade} key={trade}/>}
     </main>
   </div>;

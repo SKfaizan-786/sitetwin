@@ -84,7 +84,7 @@ async def add_zone(client, manager, label, tag=ZONE):
     return reply.json()
 
 
-async def add_tech(client, manager, slug):
+async def add_tech(client, manager, slug, trade="electrical_motor"):
     email = f"tech-{slug}@example.com"
     reply = await client.post(
         f"{FACILITY}/technicians",
@@ -92,7 +92,7 @@ async def add_tech(client, manager, slug):
         json={
             "name": "Synthetic Technician",
             "email": email,
-            "trade": "electrical_motor",
+            "trade": trade,
             "password": PASSWORD,
         },
     )
@@ -599,6 +599,96 @@ async def test_report_notifications_go_to_facility_managers(
     assert "Private fixture reporter note" not in json.dumps(events)
 
 
+@pytest.mark.parametrize("held", [False, True])
+async def test_manager_manual_assignment_is_scoped_and_preserves_sla(
+    live, db, photo, held
+):
+    client, _, sessions, _, settings = live
+    manager, _ = await signup(client, "east")
+    west, _ = await signup(client, "west")
+    await add_zone(client, manager, "East pump room")
+    trade = "plumbing" if held else "electrical_motor"
+    technician, selected = await add_tech(client, manager, "selected", trade)
+    _, inactive = await add_tech(client, manager, "inactive", trade)
+    _, wrong_trade = await add_tech(client, manager, "wrong-trade", "civil_safety")
+    _, external = await add_tech(client, west, "external", trade)
+    async with sessions.begin() as session:
+        (await session.get(Technician, UUID(inactive["id"]))).active = False
+        (await session.get(Technician, UUID(selected["id"]))).on_duty = False
+
+    data = fields() | ZONE
+    if held:
+        data["immediate_danger"] = "flooding_near_electrical"
+    incident = data["incident_id"]
+    reply = await client.post(REPORTS, headers=manager, json=json_report(data, photo))
+    assert reply.json()["status"] == "open", reply.text
+    path = f"{ORDERS}/{incident}"
+    before = (await client.get(f"{path}/detail", headers=manager)).json()
+    assert before["dispatch_ready"] is not held
+    assert datetime.fromisoformat(before["ack_due_at"]) - datetime.fromisoformat(
+        before["reported_at"]
+    ) == timedelta(minutes=5)
+    assert (
+        await client.get(f"{path}/assignment-options", headers=west)
+    ).status_code == 404
+    assert (
+        await client.get(f"{path}/assignment-options", headers=technician)
+    ).status_code == 403
+    options = (await client.get(f"{path}/assignment-options", headers=manager)).json()
+    assert [row["id"] for row in options] == [selected["id"]]
+    assert set(options[0]) == {"id", "display_name", "trade", "on_duty"}
+
+    body = {"technician_id": selected["id"], "safety_cleared": held}
+    for headers, expected in [
+        (west, 404),
+        (auth("manager"), 404),
+        (auth("resident"), 403),
+        (technician, 403),
+    ]:
+        assert (
+            await client.post(f"{path}/assign", headers=headers, json=body)
+        ).status_code == expected
+    if held:
+        assert (
+            await client.post(
+                f"{path}/assign", headers=manager, json=body | {"safety_cleared": False}
+            )
+        ).status_code == 409
+    for candidate in [external, inactive, wrong_trade]:
+        assert (
+            await client.post(
+                f"{path}/assign",
+                headers=manager,
+                json=body | {"technician_id": candidate["id"]},
+            )
+        ).status_code == 404
+    first, retry = await asyncio.gather(
+        *(client.post(f"{path}/assign", headers=manager, json=body) for _ in range(2))
+    )
+    assert first.status_code == retry.status_code == 200, first.text
+    assigned = first.json()
+    assert assigned == retry.json()
+    assert assigned["status"] == "assigned"
+    assert assigned["technician_id"] == selected["id"]
+    assert assigned["ack_due_at"] == before["ack_due_at"]
+    assert assigned["dispatch_ready"]
+    events = (
+        await client.get(f"/api/v1/incidents/{incident}/traces", headers=manager)
+    ).json()
+    manual = [row for row in events if row["event"] == "manager.assigned_technician"]
+    assert len(manual) == 1 and manual[0]["details"]["safety_cleared"] is held
+    repo = Repository(
+        db, PhotoStore(settings.upload_dir, settings.photo_retention_seconds)
+    )
+    notifier = EmailNotifier(settings.model_copy(update={"email_provider": "dry_run"}))
+    await notifier.drain(repo)
+    await notifier.drain(repo)
+    messages = [
+        row for row in notifier.dry_run if row["subject"].startswith("Assigned:")
+    ]
+    assert len(messages) == 1 and messages[0]["to"] == ["tech-selected@example.com"]
+
+
 async def test_assigned_technician_completion_notifies_manager_and_streams(
     live, db, photo
 ):
@@ -607,10 +697,46 @@ async def test_assigned_technician_completion_notifies_manager_and_streams(
     west, _ = await signup(client, "west")
     await add_zone(client, manager, "East pump motor")
     technician, _ = await add_tech(client, manager, "assigned")
+    reporters = {}
+    for role, facility in [
+        ("resident", "east"),
+        ("guard", "east"),
+        ("resident", "west"),
+    ]:
+        joined = await client.post(
+            f"{AUTH}/join",
+            json={
+                "name": "Synthetic Reporter",
+                "email": f"{role}-{facility}@example.com",
+                "password": PASSWORD,
+                "role": role,
+                "facility_slug": facility,
+            },
+        )
+        assert joined.status_code == 201, joined.text
+        reporters[role, facility] = bearer(joined.json()["access_token"])
+    resident = reporters["resident", "east"]
     data = fields() | ZONE
     incident = data["incident_id"]
-    report = await client.post(REPORTS, headers=manager, json=json_report(data, photo))
+    report = await client.post(REPORTS, headers=resident, json=json_report(data, photo))
     assert report.json()["status"] == "assigned", report.text
+    mine = f"{REPORTS}/mine"
+    history = (await client.get(mine, headers=resident)).json()
+    assert [(row["incident_id"], row["status"]) for row in history] == [
+        (incident, "assigned")
+    ]
+    assert set(history[0]) == {"incident_id", "location", "reported_at", "status"}
+    for headers in [
+        reporters["guard", "east"],
+        reporters["resident", "west"],
+        auth("resident"),
+    ]:
+        assert (await client.get(mine, headers=headers)).json() == []
+    assert (await client.get(mine, headers=manager)).status_code == 403
+    assert (await client.get(STREAM, headers=resident)).status_code == 403
+    activity_path = "/api/v1/twin/activity"
+    assert (await client.get(activity_path, headers=resident)).status_code == 403
+    assert (await client.get(activity_path, headers=west)).json() == {"items": []}
     other, _ = await add_tech(client, manager, "unassigned")
     cross_tenant, _ = await add_tech(client, west, "west")
     order_path = f"{ORDERS}/{incident}"
@@ -634,6 +760,9 @@ async def test_assigned_technician_completion_notifies_manager_and_streams(
     assert (
         await client.post(f"{order_path}/acknowledge", headers=technician)
     ).status_code == 200
+    assert (await client.get(mine, headers=resident)).json()[0][
+        "status"
+    ] == "acknowledged"
     assert (
         await client.post(review, headers=technician, json=resolution)
     ).status_code == 403
@@ -647,6 +776,12 @@ async def test_assigned_technician_completion_notifies_manager_and_streams(
         lines = stream.aiter_lines()
         snapshot = await next_event(lines, "snapshot")
         assert snapshot["work_orders"][0]["repair_completed_at"] is None
+        activity = (await client.get(activity_path, headers=manager)).json()["items"]
+        assert any(
+            row["message"] == "Technician dispatched via MCP"
+            and row["order_id"] == incident
+            for row in activity
+        )
         first, replay = await asyncio.gather(
             client.post(complete, headers=technician, json=repair),
             client.post(complete, headers=technician, json=repair),
@@ -661,6 +796,14 @@ async def test_assigned_technician_completion_notifies_manager_and_streams(
             lines, "work_order", matches=lambda item: item["id"] == incident
         )
         assert event == completed
+    activity = (await client.get(activity_path, headers=manager)).json()["items"]
+    assert [row["message"] for row in activity][:2] == [
+        "Repair ready for verification",
+        "Technician acknowledged",
+    ]
+    assert (await client.get(mine, headers=resident)).json()[0][
+        "status"
+    ] == "repair_complete"
 
     repo = Repository(
         db, PhotoStore(settings.upload_dir, settings.photo_retention_seconds)
@@ -696,6 +839,7 @@ async def test_assigned_technician_completion_notifies_manager_and_streams(
 
     closed = await client.post(review, headers=manager, json=resolution)
     assert closed.json()["status"] == "resolved", closed.text
+    assert (await client.get(mine, headers=resident)).json()[0]["status"] == "resolved"
     assert (await client.post(complete, headers=technician)).status_code == 409
 
 

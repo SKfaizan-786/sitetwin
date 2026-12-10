@@ -16,18 +16,21 @@ const status = {
   failed: ["Unavailable", AlertCircle],
 } as const;
 
-export function TriageStepper({progress,issued=false,needsReview=false}: {progress: TriageProgress | null;issued?:boolean;needsReview?:boolean}) {
+export function TriageStepper({progress, issued = false, needsReview = false, reason}: {
+  progress: TriageProgress | null; issued?: boolean; needsReview?: boolean; reason?: string | null;
+}) {
   return <section className="triage-steps panel" aria-label="Triage progress" aria-live="polite">
     <h2>Triage progress</h2>
     <div className="triage-track" aria-hidden="true"><i style={{width:(issued ? 100 : steps.filter(([key])=>progress?.[key]==="complete").length*25)+"%"}}/></div>
     <ol>
 
       {steps.map(([key, label]) => {
-        const state: StepState = issued ? "complete" : progress?.[key] ?? (key==="sensors" ? "active" : "waiting");
+        const bypassed = key === "sensors" && (progress?.report.reason ?? reason) === "critical_reported";
+        const state: StepState = bypassed ? "skipped" : issued ? "complete" : progress?.[key] ?? (key==="sensors" ? "active" : "waiting");
         const held = (needsReview || progress?.report.status === "needs_review") && (state === "waiting" || state === "skipped") && (key === "work_order" || key === "twin");
         const [text, Icon] = status[state];
         return <li key={key} className={held ? "step-review" : "step-" + state}>
-          <Icon size={16} aria-hidden="true"/><span>{label}</span><small>{held ? "Awaiting manager review" : text}</small>
+          <Icon size={16} aria-hidden="true"/><span>{label}</span><small>{bypassed ? "Bypassed (P1 emergency fast-path)" : held ? "Awaiting manager review" : text}</small>
         </li>;
       })}
     </ol>

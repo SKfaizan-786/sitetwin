@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
     paths:
+      - '.github/workflows/deploy-ec2.yml'
+      - '.dockerignore'
       - 'services/**'
       - 'packages/**'
       - 'pyproject.toml'
@@ -34,8 +36,8 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -z "$EC2_HOST" || -z "$EC2_USER" || -z "$EC2_SSH_KEY" ]]; then
-            echo '::notice::EC2 deploy skipped because EC2_HOST, EC2_USER, or EC2_SSH_KEY is unset.'
-            exit 0
+            echo '::error::EC2_HOST, EC2_USER, and EC2_SSH_KEY are required.'
+            exit 1
           fi
 
           umask 077
@@ -49,22 +51,43 @@ jobs:
             host_check=yes
           fi
 
+          # Read the whole script before starting Compose so it cannot consume SSH stdin.
           ssh -i "$key_file" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15 \
             -o "UserKnownHostsFile=$known_hosts" -o "StrictHostKeyChecking=$host_check" \
-            -l "$EC2_USER" -- "$EC2_HOST" bash -se <<'REMOTE'
+            -l "$EC2_USER" -- "$EC2_HOST" 'bash -c "$(cat)"' <<'REMOTE'
           set -euo pipefail
           cd ~/sitetwin
-          git pull --ff-only origin main
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          git checkout --force -B main origin/main
+          SITETWIN_DEPLOY_REVISION=$(git rev-parse HEAD)
+          export SITETWIN_DEPLOY_REVISION
+          printf 'Deploying origin/main at %s\n' "$SITETWIN_DEPLOY_REVISION"
+          build_context=$(mktemp -d)
+          trap 'rm -rf -- "$build_context"' EXIT
+          git archive "$SITETWIN_DEPLOY_REVISION" | tar -x -C "$build_context"
+          export SITETWIN_BUILD_CONTEXT=$build_context
 
           compose=(docker compose --env-file .env.production -f docker-compose.prod.yml)
           if ! docker info >/dev/null 2>&1; then
-            compose=(sudo -n "${compose[@]}")
+            compose=(sudo -n --preserve-env=SITETWIN_DEPLOY_REVISION,SITETWIN_BUILD_CONTEXT "${compose[@]}")
           fi
-          "${compose[@]}" build
+          "${compose[@]}" build api mcp
           "${compose[@]}" up -d --wait postgres
-          "${compose[@]}" run --rm --no-deps api alembic -c services/api/alembic.ini upgrade head
-          "${compose[@]}" run --rm --no-deps api python -m sitetwin_api.ingest_sops --root data/sops
-          "${compose[@]}" up -d
-          curl -fsS --retry 12 --retry-delay 5 --retry-all-errors --max-time 10 \
-            https://api.sitetwin.skfaizanuddin.dev/health
+          "${compose[@]}" run --rm -T --no-deps api alembic -c services/api/alembic.ini upgrade head
+          "${compose[@]}" run --rm -T --no-deps api python -m sitetwin_api.ingest_sops --root data/sops
+          "${compose[@]}" up -d --no-deps --force-recreate --wait mcp api
+          "${compose[@]}" up -d --no-deps --force-recreate --wait caddy
           REMOTE
+
+      - name: Verify the public work-order routes
+        run: |
+          set -euo pipefail
+          base=https://api.sitetwin.skfaizanuddin.dev
+          curl -fsS --retry 12 --retry-delay 5 --retry-all-errors --max-time 10 "$base/health"
+          if ! curl -fsS --retry 12 --retry-delay 5 --retry-all-errors --max-time 10 "$base/openapi.json" \
+            | jq -e '.paths as $paths
+              | ($paths["/api/v1/work-orders/{order_id}/complete-work"].post != null)
+              and ($paths["/api/v1/work-orders/{order_id}/assign"].post != null)'; then
+            echo '::error::Expected POST complete-work and assign routes in the public OpenAPI schema.'
+            exit 1
+          fi

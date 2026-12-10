@@ -258,6 +258,18 @@ it("encodes the zone, grounded SOP and authenticated job link for WhatsApp",()=>
   expect(link.searchParams.get("text")).toBe("SiteTwin Maintenance Alert (WO-ABC)\nLocation: Electrical shaft (Level 2 · A&B)\nIssue & Priority: Exposed live parts · Critical (P1)\nSOP Guide: SOP-EL-01\nOpen job: https://app.example.com/jobs/abc");
 });
 
+it("shows the join code helper and validates required fields inline", () => {
+  render(<AccountForm register/>);
+  fireEvent.click(screen.getByRole("button", {name: "Join a Facility"}));
+  expect(screen.getByText("Ask your building manager for your Facility Join Code, or try the live demo without one.")).toBeTruthy();
+  enter("Your name", "Sample Member");
+  const join = screen.getByRole("button", {name: "Join facility"});
+  expect(join.closest("form")?.noValidate).toBe(true);
+  fireEvent.click(join);
+  expect(screen.getByRole("alert").textContent).toBe("Facility Join Code is required.");
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
 it.each(["resident","technician"])("joins an existing facility as a %s",async role=>{
   render(<AccountForm register/>);
   fireEvent.click(screen.getByRole("button",{name:"Join a Facility"}));

@@ -8,6 +8,8 @@
   --paper: #fff;
   --field: #f3f6f1;
   --accent: #466b32;
+  --focus-border: #376847;
+  --focus-ring: #37684738;
   --sidebar: #182928;
 }
 
@@ -17,6 +19,8 @@ button { cursor: pointer; }
 button:disabled { opacity: .52; cursor: not-allowed; }
 button[aria-busy="true"]:disabled { opacity: 1; cursor: progress; }
 button:focus-visible, select:focus-visible, a:focus-visible, summary:focus-visible { outline: 3px solid #6f9b49; outline-offset: 3px; }
+input, textarea, select { accent-color: var(--accent); }
+input::selection, textarea::selection { background: #d5e9cf; color: var(--ink); }
 h1,h2,h3,p { margin: 0; }
 h1 { font-size: clamp(2rem, 4vw, 3.25rem); line-height: 1.08; font-weight: 740; letter-spacing: -.055em; }
 h2 { font-size: 1.24rem; font-weight: 680; letter-spacing: -.022em; }

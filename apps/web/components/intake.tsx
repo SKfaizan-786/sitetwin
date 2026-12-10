@@ -212,7 +212,8 @@ export function Intake({demo = true, onConfigure, onViewTwin}: {
 
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (sending.current || !zone) return;
+    if (sending.current) return;
+    if (!zone) { setError("Select a building, floor, and zone."); return; }
     if (!photo && !danger && !request.current) { setError("Add a photo or select an immediate hazard."); return; }
     sending.current = true; setBusy(true); setError("");
     try {
@@ -254,10 +255,11 @@ export function Intake({demo = true, onConfigure, onViewTwin}: {
     <h2>Report received</h2>
     <p className="muted">Incident <span className="mono">{"WO-"+result.incident_id.slice(0,8).toUpperCase()}</span></p>
     <p>{result.priority && <strong>{result.priority} · </strong>}{result.status.replaceAll("_", " ")}{result.reason ? " · " + result.reason.replaceAll("_", " ") : ""}</p>
-    <TriageStepper progress={progress} needsReview={result.status==="needs_review"} issued={result.branch==="work_order" && result.status==="assigned"}/>
+    <TriageStepper progress={progress} reason={result.reason} needsReview={result.status==="needs_review"} issued={result.branch==="work_order" && result.status==="assigned"}/>
     {error && <p role="alert" className="error">{error}</p>}
     <div className="button-row">
-      {result.zone_confirmation_required && result.reason === "zone_confirmation_required" &&
+      {result.zone_confirmation_required && (result.reason === "zone_confirmation_required" ||
+        (result.priority === "P1" && result.branch === "manager_review" && (result.status === "open" || result.status === "acknowledged"))) &&
         <Button disabled={busy} onClick={confirm}>Confirm zone</Button>}
       {result.status === "needs_retake" && <Button onClick={() => newCapture(true)}>Retake photo</Button>}
       {result.status === "reported" && <form onSubmit={send}><Button type="submit" disabled={busy}>Refresh report status</Button></form>}
@@ -266,7 +268,7 @@ export function Intake({demo = true, onConfigure, onViewTwin}: {
     </div>
   </section>;
 
-  return <form className="intake-grid" onSubmit={send}>
+  return <form className="intake-grid" noValidate onSubmit={send}>
     {noZones && <div className="zone-callout">
       <p role="status">{onConfigure ? "Configure at least one zone in Facility Setup before submitting an incident"
         : "Ask your facility manager to configure a zone before submitting an incident."}</p>
