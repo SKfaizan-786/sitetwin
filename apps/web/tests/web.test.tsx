@@ -69,7 +69,7 @@ it("loads a joined resident's building, floor and zone from the reporter endpoin
   expect(allowed("resident", "GET", path)).toBe(true);
   request.mockResolvedValueOnce(Response.json([{id:zone.id, building_code:"Tower-A", floor_code:"2", zone_code:"pump", label:"East pump"}]));
   render(<Workspace initialRole="resident" available={[]} signedIn facilityName="East"/>);
-  await waitFor(() => expect(screen.getByRole("button", {name:"Submit report"}).hasAttribute("disabled")).toBe(false));
+  expect(screen.getByRole("button", {name:"Submit report"}).hasAttribute("disabled")).toBe(true);
   fireEvent.keyDown(screen.getByRole("combobox",{name:"Building"}),{key:"Enter"});
   fireEvent.click(await screen.findByRole("option",{name:"Tower-A"}));
   choose("Floor","2");
@@ -79,6 +79,25 @@ it("loads a joined resident's building, floor and zone from the reporter endpoin
 });
 
 describe("phone evidence", () => {
+  it.each([
+    ["Smoke at motor", "smoke_at_motor"],
+    ["Smoke at air handler", "smoke_at_air_handler"],
+    ["Flooding near electrical equipment", "flooding_near_electrical"],
+    ["Falling material", "falling_material"],
+  ])("submits %s through the photo-free emergency path", async (label, value) => {
+    request.mockResolvedValueOnce(Response.json({incident_id: incidentId, status: "assigned", priority: "P1"}));
+    render(<Intake/>);
+    expect((screen.getByRole("radio", {name: "None observed"}) as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(screen.getByRole("radio", {name: label}));
+    choose("Floor", "Basement");
+    choose("Zone", zone.label);
+    fireEvent.click(screen.getByRole("button", {name: "Submit report"}));
+    await screen.findByText("Report received");
+    const body = request.mock.calls[0][1]?.body as FormData;
+    expect(body.get("immediate_danger")).toBe(value);
+    expect(body.has("photo")).toBe(false);
+  });
+
   it("shows GPS accuracy without displaying coordinates", async()=>{
     Object.defineProperty(navigator,"geolocation",{configurable:true,value:{
       getCurrentPosition:(done:PositionCallback)=>done({coords:{latitude:12.34567,longitude:65.4321,accuracy:8.4}} as GeolocationPosition),
@@ -145,6 +164,7 @@ describe("phone evidence", () => {
     expect(body.get("zone_code")).toBe("pump-room");
     expect(body.get("reporter_note")).toBe("Pump hums");
     expect((body.get("photo") as File).name).toBe("evidence.png");
+    expect(body.has("immediate_danger")).toBe(false);
     expect(body.has("gps")).toBe(false);
     expect(body.has("acoustic_profile")).toBe(false);
   });
@@ -153,23 +173,30 @@ describe("phone evidence", () => {
     request.mockResolvedValueOnce(Response.json([{...zone,id:"custom-zone",building_code:"North",floor_code:"F2"}]))
       .mockResolvedValueOnce(new Response("sample"));
     render(<Intake demo={false}/>);
-    fireEvent.click(screen.getByText("Test with sample sensor data"));
+    fireEvent.click(screen.getByText("Try a sample"));
     await waitFor(()=>expect((screen.getByRole("button",{name:"Electrical"}) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole("button",{name:"Electrical"}));
-    await screen.findByText("Synthetic acoustic profile loaded");
+    await screen.findByRole("button", {name: "Re-record"});
     expect(screen.getByRole("combobox",{name:"Zone"}).textContent).toContain(zone.label);
   });
 
   it("returns the acoustic sensor to idle when its sample photo is removed", async () => {
     request.mockResolvedValueOnce(new Response("fixture image"));
     render(<Intake/>);
-    fireEvent.click(screen.getByText("Test with sample sensor data"));
+    fireEvent.click(screen.getByText("Try a sample"));
     fireEvent.click(screen.getByRole("button", {name:"Electrical"}));
-    await screen.findByText("Synthetic acoustic profile loaded");
+    await screen.findByRole("button", {name: "Re-record"});
+    const details = screen.getByText("Details").closest("details")!;
+    expect(details.open).toBe(true);
+    fireEvent.click(screen.getByText("Details"));
+    expect(details.open).toBe(false);
+    fireEvent.click(screen.getByText("Details"));
+    expect(details.open).toBe(true);
+    expect(within(details).getByText("Mid")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", {name:"Remove photo"}));
     expect(screen.getByRole("combobox",{name:"Floor"}).textContent).toContain("Select floor");
     expect((screen.getByRole("combobox",{name:"Zone"}) as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.getByText(/Ready · 3.0s ambient sample/)).toBeTruthy();
+    expect(screen.getByText("3-second capture")).toBeTruthy();
     expect(screen.queryByText("Acoustic Signature")).toBeNull();
     expect(screen.queryByText("Synthetic acoustic profile loaded")).toBeNull();
   });
@@ -181,9 +208,9 @@ describe("phone evidence", () => {
         branch: "processing", zone_confirmation_required: false, evidence_revision: 0,
       }));
     render(<Intake/>);
-    fireEvent.click(screen.getByText("Test with sample sensor data"));
+    fireEvent.click(screen.getByText("Try a sample"));
     fireEvent.click(screen.getByRole("button", {name: "Plumbing"}));
-    await screen.findByText("Synthetic acoustic profile loaded");
+    await screen.findByRole("button", {name: "Re-record"});
     fireEvent.click(screen.getByRole("button", {name: "Submit report"}));
     await screen.findByText("Report received");
     const [path, init] = request.mock.calls[1];
@@ -207,9 +234,9 @@ describe("phone evidence", () => {
       });
     });
     render(<Intake/>);
-    fireEvent.click(screen.getByText("Test with sample sensor data"));
+    fireEvent.click(screen.getByText("Try a sample"));
     fireEvent.click(screen.getByRole("button", {name: "Plumbing"}));
-    await screen.findByText("Synthetic acoustic profile loaded");
+    await screen.findByRole("button", {name: "Re-record"});
     fireEvent.click(screen.getByRole("button", {name: "Submit report"}));
     expect(screen.getByRole("heading",{name:"Triage progress"})).toBeTruthy();
     expect(screen.queryByRole("button",{name:"Submit report"})).toBeNull();
