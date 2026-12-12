@@ -1,10 +1,12 @@
 "use client";
 
+import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
-import { ArrowRight, AudioLines, BookOpenCheck, Building2, ClipboardList, Droplets, Fan, Layers3, ScanLine, Smartphone, Wrench, Zap } from "lucide-react";
+import { ArrowRight, AudioLines, BookOpenCheck, Building2, Droplets, Fan, Layers3, Smartphone, Wrench, Zap } from "lucide-react";
 import type { Role } from "@/lib/contracts";
 import { BadgeIcon, useDemoEntry, Wordmark } from "./public-controls";
+import { apkUrl, repo } from "@/lib/product-links";
 import { MobileApp } from "./mobile-app";
 import { PendingLabel } from "./ui/button";
 
@@ -14,7 +16,7 @@ function BuildingDrawing({incident}: {incident: boolean}) {
     <rect width="560" height="400" fill="url(#draft-grid)"/>
     <g className="floating-floors"><g stroke="#83ad97" strokeDasharray="3 6"><path d="M70 187v120m205-206v120m175-49v120m-205-36v120"/></g>
     {[120,60,0].map((dy,i) => <g key={dy} transform={"translate(0 "+dy+")"}>
-      <path d="M70 175l205-86 175 70-205 89z" fill={i===2?"#e0eccf":"#91ac95"} stroke="#d3e5c6"/>
+      <path d="M70 175l205-86 175 70-205 89z" className="floor-surface" fill={incident && i === 1 ? "#ffb570" : i===2?"#e0eccf":"#91ac95"} stroke="#d3e5c6"/>
       <path d="M70 175l175 73 205-89v8l-205 89-175-73z" fill="#527463" stroke="#b2c9a8"/>
       <g transform="matrix(1 -.42 .94 .39 78 173)" fill="none" stroke="#365c49" strokeWidth="3">
         <rect width="194" height="171"/><path d="M0 76h194m-194 21h194M64 0v76m64-76v76m-36 21v74m48-74v74"/>
@@ -29,8 +31,8 @@ function BuildingDrawing({incident}: {incident: boolean}) {
 
 const personas = [
   {name: "Residents & Guards", icon: Smartphone, title: "Report a fault from your phone", body: "Capture a photo (plus an optional 3-second sound sample), pick the nearest zone, and submit the incident to your facility team."},
-  {name: "Facility Managers", icon: Building2, title: "Coordinate the response across floors", body: "Report incidents, review evidence, configure blocks and teams, and track SLAs across floors."},
-  {name: "Technicians", icon: Wrench, title: "Take an assigned repair into the field", body: "Open the work order, check the cited SOP and zone, and acknowledge the job."},
+  {name: "Facility Managers", icon: Building2, title: "Coordinate the response across floors", body: "Report incidents, review evidence, configure blocks and teams, and track response deadlines across floors."},
+  {name: "Technicians", icon: Wrench, title: "Take an assigned repair into the field", body: "Open the work order, check the repair instructions and zone, and acknowledge the job."},
 ];
 
 function PersonaPreview() {
@@ -54,21 +56,31 @@ function PersonaPreview() {
 }
 
 const workflow = [
-  {icon: AudioLines, title: "Capture in the field", body: "Capture the fault, acoustic readings, and indoor location with a phone."},
-  {icon: BookOpenCheck, title: "Ground the diagnosis", body: "AI retrieves the relevant SOP section and flags uncertain evidence for review."},
-  {icon: Layers3, title: "Dispatch and track", body: "MCP assigns eligible technicians. The live twin shows each incident, priority, and SLA deadline."},
+  {icon: AudioLines, title: "Capture in the field", body: "Take a photo, add an optional sound sample, and mark the location."},
+  {icon: BookOpenCheck, title: "Get a checked diagnosis", body: "SiteTwin checks the evidence against your building’s repair procedures and flags uncertain findings for review."},
+  {icon: Layers3, title: "Dispatch and track", body: "The right technician is assigned automatically. Follow the repair and its response deadline on a live floorplan."},
 ];
-const telemetry = ["P1 Electrical Arcing · 1.8s Triage", "Terrace Tank Overflow · SOP-PLUMB-01", "HVAC Compressor Vibration · Auto-Dispatched", "Structural Crack · SLA Escalated"];
 const domains = [
   {icon: Zap, name: "Electrical & Motor"}, {icon: Droplets, name: "Plumbing & Water"},
   {icon: Fan, name: "HVAC & AC"}, {icon: Building2, name: "Civil & Safety"},
 ];
-const repo = "https://github.com/SKfaizan-786/sitetwin";
+const phases = ["Floor 2 · Electrical fault detected", "Technician assigned", "Response deadline started"];
 
 export function Landing({demoRole}: {demoRole?: Role}) {
   const demo = useDemoEntry(demoRole);
   const pending = <PendingLabel label="Opening demo..."/>;
-  const [incident, setIncident] = useState(false);
+  const [phase, setPhase] = useState(0);
+  const [replay, setReplay] = useState(0);
+  useEffect(() => {
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    const timer = window.setInterval(() => setPhase(current => (current + 1) % phases.length), 3000);
+    return () => window.clearInterval(timer);
+  }, [replay]);
+
+  function demoAction(id: string) {
+    return <div className="demo-action"><button className="button button-primary" {...demo.buttonProps(id)}>
+      {demo.opening === id ? pending : "Try the demo"}</button><small>No login needed</small></div>;
+  }
   const scrollFrame = useRef(0);
 
   useEffect(() => {
@@ -121,44 +133,38 @@ export function Landing({demoRole}: {demoRole?: Role}) {
       const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
       window.scrollTo({top: 0, behavior: reducedMotion ? "instant" : "smooth"});
     }}/>
-      <nav aria-label="Page sections"><a href="#how-it-works" onClick={scrollToSection}>How It Works</a><a href="#domains" onClick={scrollToSection}>Domains</a><a href="#judge-quickstart" onClick={scrollToSection}>Judge Quickstart</a></nav>
+      <nav aria-label="Page sections"><a href="#how-it-works" onClick={scrollToSection}>How It Works</a><a href="#domains" onClick={scrollToSection}>Domains</a></nav>
       <div className="nav-actions"><Link className="button button-ghost" href="/login">Sign In</Link>
-        <button className="button button-primary" {...demo.buttonProps("nav")}>{demo.opening === "nav" ? pending : "Launch Live Demo"}</button></div>
+        {demoAction("nav")}</div>
     </header>
     {demo.message && <aside className="demo-notice" role="status">{demo.message}</aside>}
     <section className="landing-hero"><div><h1>From field report to <em>assigned repair.</em></h1>
-      <p>Turn a photo and a few seconds of sound into a work order grounded in your facility’s SOPs. Follow the response across every floor.</p>
-      <div className="button-row"><button className="button button-primary" {...demo.buttonProps("hero")}>{demo.opening === "hero" ? pending : <>Try Live Demo Complex <ArrowRight size={16} strokeWidth={1.5}/></>}</button>
+      <p>For housing societies, apartment complexes, and campuses. Residents snap a photo of a fault. SiteTwin checks it against your building’s repair procedures and assigns the right technician.</p>
+      <div className="button-row">{demoAction("hero")}
         <Link className="button button-outline" href="/register">Create Your Facility Account</Link></div></div>
-      <figure className="drawing-panel"><figcaption><BadgeIcon icon={Layers3}/> Facility digital twin <small>Section view</small></figcaption>
-        <div className="hero-plan"><BuildingDrawing incident={incident}/><span className="drawing-label">DEMO BUILDING</span></div>
-        <div className="simulation"><button type="button" aria-pressed={incident} onClick={() => setIncident(!incident)}>
-          <span className="switch-track" aria-hidden="true"/>Simulate Incident</button>
-          <span className="simulation-status" role="status">{incident && <span className="incident-toast">WO-1042 · P1 Arcing · SOP-ELEC-01 · Dispatched</span>}</span>
+      <figure className="drawing-panel"><figcaption><BadgeIcon icon={Layers3}/> Live floorplan <small>Section view</small></figcaption>
+        <div className="hero-plan"><BuildingDrawing incident={phase === 0}/><span className="drawing-label">DEMO BUILDING</span></div>
+        <div className="simulation"><button className="replay-button" type="button" onClick={() => {
+          setPhase(0); setReplay(value => value + 1);
+        }}>Replay incident</button><span className="incident-toast" key={phase}>{phases[phase]}</span>
         </div></figure>
     </section>
+    <section className="problem"><h2>When a fault gets lost in the group chat</h2><p>A resident calls about a leak. Someone forwards a message. By the next shift, nobody knows who picked it up. SiteTwin gives each fault an owner and keeps its repair history in one place.</p></section>
     <section id="how-it-works" className="workflow" aria-label="How SiteTwin works" tabIndex={-1}>{workflow.map(({icon,title,body}, index) =>
       <article key={title}><span className="step-number">{String(index + 1).padStart(2, "0")}</span><BadgeIcon icon={icon}/><h2>{title}</h2><p>{body}</p></article>)}</section>
-    <aside className="telemetry" aria-label="Sample facility telemetry">
-      <span className="ticker-label"><AudioLines size={16} strokeWidth={1.5}/>Demo telemetry</span>
-      <div className="ticker-window" tabIndex={0}><div className="ticker-track">{[false,true].map(copy =>
-        <ul key={String(copy)} aria-hidden={copy || undefined}>{telemetry.map(event => <li key={event}>{event}</li>)}</ul>)}</div></div>
-    </aside>
+    <section className="product-preview"><h2>Real product preview</h2>
+      <div className="preview-pair"><figure><Image src="/images/landing-phone-capture.png" width={381} height={828} alt="Resident report form on a phone"/>
+        <figcaption>1. Resident captures photo &amp; sound</figcaption></figure>
+      <figure><Image src="/images/landing-work-order.jpg" width={1864} height={922} alt="Manager’s work order beside the building floorplan"/>
+        <figcaption>2. Checked work order &amp; live floorplan</figcaption></figure></div></section>
     <section id="domains" className="facility-use" tabIndex={-1}><div><h2>Four fault domains,<br/> one facility team</h2>
       <ul className="domain-list">{domains.map(({name,icon}) => <li key={name}><BadgeIcon icon={icon}/>{name}</li>)}</ul></div>
       <PersonaPreview/></section>
-    <section id="judge-quickstart" className="quickstart" tabIndex={-1}><h2>30-second judge quickstart</h2>
-      <ol>{[
-        {icon:Building2, title:"Open Live Demo Complex (No Login)", subtitle:"Enter the shared demo workspace."},
-        {icon:ScanLine, title:"Scan or Pick a Sample Fault", subtitle:"Capture evidence or use a sample photo."},
-        {icon:ClipboardList, title:"Inspect Live MCP & SOP Trace", subtitle:"Follow the tool calls and cited SOP."},
-      ].map(({icon,title,subtitle},i) => {
-        const content = <><BadgeIcon icon={icon}/><span><strong>{i+1}. {title}</strong><small>{subtitle}</small></span></>;
-        return <li key={title}><button className="quick-step" {...demo.buttonProps(title)}>{demo.opening === title ? pending : content}</button></li>;
-      })}</ol></section>
-    <footer className="public-footer"><div><Wordmark/><p>From field report to assigned repair.</p></div>
-      <div><h3>Explore</h3><button {...demo.buttonProps("footer")}>{demo.opening === "footer" ? pending : "Live Demo Complex"}</button><MobileApp/><a href={repo}>GitHub Repo</a><a href={repo+"/blob/main/CODEX_EVIDENCE.md"}>CODEX_EVIDENCE.md</a></div>
-      <div><h3>Set up your facility</h3><Link className="button cream-cta" href="/register">Create an account <ArrowRight size={16} strokeWidth={1.5}/></Link></div>
+    <footer className="public-footer"><div><Wordmark/><p>Built by SK Faizanuddin</p><a href="mailto:faizanuddinsk56@gmail.com">faizanuddinsk56@gmail.com</a>
+      <p>Photos auto-purge after 24 hours. We store no raw audio.</p></div>
+      <div><h3>Explore</h3><MobileApp/><a href={apkUrl}>Download Android APK (v1.0.0)</a><a href={repo}>GitHub repository</a>
+      <Link href="/judges">Hackathon &amp; Judge Overview</Link></div>
+      <div><h3>See SiteTwin in action</h3>{demoAction("footer")}<Link href="/register">Create an account <ArrowRight size={14}/></Link></div>
     </footer>
   </main>;
 }

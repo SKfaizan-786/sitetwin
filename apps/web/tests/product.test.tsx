@@ -1,7 +1,8 @@
 import { choose } from "./select-helper";
 import { Workspace } from "@/components/workspace";
 import { zoneDomain } from "@/components/floor-plan";
-import {cleanup,fireEvent,render,screen,waitFor,within} from "@testing-library/react";
+import JudgesPage from "@/app/judges/page";
+import {act,cleanup,fireEvent,render,screen,waitFor,within} from "@testing-library/react";
 import {QRCodeSVG} from "qrcode.react";
 import {afterEach,beforeEach,expect,it,vi} from "vitest";
 import {Landing} from "@/components/landing";
@@ -58,6 +59,7 @@ it.each([
   expect(expectedPath).toBeTruthy();
   expect(qr.querySelector("path:last-child")?.getAttribute("d")).toBe(expectedPath);
   expect(dialog.getByRole("link", {name: window.location.origin}).getAttribute("href")).toBe(window.location.origin);
+  expect(dialog.getByRole("link", {name: "Download Android APK (v1.0.0)"}).getAttribute("href")).toBe("https://github.com/SKfaizan-786/sitetwin/releases/download/v1.0.0/SiteTwin.apk");
   expect(dialog.getByText("Android Chrome")).toBeTruthy();
   expect(dialog.getByText("iOS Safari")).toBeTruthy();
 
@@ -74,9 +76,15 @@ it("links both account routes and starts a manager demo in one click",async()=>{
   render(<Landing demoRole="manager"/>);
   expect(screen.getByRole("link",{name:/Sign In/}).getAttribute("href")).toBe("/login");
   expect(screen.getByRole("link",{name:/Create Your Facility Account/}).getAttribute("href")).toBe("/register");
-  fireEvent.click(screen.getByRole("button",{name:/Try Live Demo Complex/}));
+  const entries = screen.getAllByRole("button",{name:"Try the demo"});
+  expect(entries).toHaveLength(3);
+  expect(screen.getAllByText("No login needed")).toHaveLength(3);
+  expect(screen.getByText(/housing societies, apartment complexes, and campuses/)).toBeTruthy();
+  expect(screen.getByRole("link", {name:"Hackathon & Judge Overview"}).getAttribute("href")).toBe("/judges");
+  expect(screen.queryByText(/Judge Quickstart|Demo telemetry|CODEX_EVIDENCE/)).toBeNull();
+  fireEvent.click(entries[1]);
   expect(screen.getByRole("button",{name:"Opening demo..."}).hasAttribute("disabled")).toBe(true);
-  expect(screen.getByRole("button",{name:"Launch Live Demo"}).hasAttribute("disabled")).toBe(true);
+  expect(entries[0].hasAttribute("disabled")).toBe(true);
   await waitFor(()=>expect(router.push).toHaveBeenCalledWith("/workspace"));
   expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toEqual({role:"manager"});
 });
@@ -317,17 +325,32 @@ it("shows the join code and live team lists alongside the technician form",async
 });
 
 
-it("simulates and clears the electrical incident locally",()=>{
-  const {container} = render(<Landing demoRole="manager"/>);
-  const toggle = screen.getByRole("button",{name:"Simulate Incident"});
-  const toast = "WO-1042 · P1 Arcing · SOP-ELEC-01 · Dispatched";
-  for (const active of [true,false]) {
-    fireEvent.click(toggle);
-    expect(toggle.getAttribute("aria-pressed")).toBe(String(active));
-    expect(Boolean(screen.queryByText(toast))).toBe(active);
-    expect(Boolean(container.querySelector(".shaft-ping"))).toBe(active);
+it("plays the incident sequence, loops and replays on request",()=>{
+  vi.useFakeTimers();
+  try {
+    render(<Landing/>);
+    expect(screen.getByText(/Floor 2 · Electrical fault/)).toBeTruthy();
+    act(() => vi.advanceTimersByTime(3000));
+    expect(screen.getByText("Technician assigned")).toBeTruthy();
+    act(() => vi.advanceTimersByTime(3000));
+    expect(screen.getByText("Response deadline started")).toBeTruthy();
+    act(() => vi.advanceTimersByTime(3000));
+    expect(screen.getByText(/Floor 2 · Electrical fault/)).toBeTruthy();
+    act(() => vi.advanceTimersByTime(3000));
+    fireEvent.click(screen.getByRole("button", {name:"Replay incident"}));
+    expect(screen.getByText(/Floor 2 · Electrical fault/)).toBeTruthy();
+  } finally {vi.useRealTimers();}
+});
+
+it("offers the judge quickstart, lifecycle, evidence and demo",async()=>{
+  render(<JudgesPage/>);
+  expect(screen.getByRole("heading",{name:"Judge Quickstart"})).toBeTruthy();
+  expect(screen.getByText("8. Automate")).toBeTruthy();
+  for (const file of ["README.md","CODEX_EVIDENCE.md"]) {
+    expect(screen.getByRole("link",{name:file}).getAttribute("href")).toMatch(file);
   }
-  expect(fetcher).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button",{name:"Try the demo"}));
+  await waitFor(()=>expect(router.push).toHaveBeenCalledWith("/workspace"));
 });
 
 it("switches persona workflows by click and keyboard",()=>{
@@ -335,7 +358,7 @@ it("switches persona workflows by click and keyboard",()=>{
   expect(screen.getByRole("tabpanel").textContent).toContain("Report a fault");
   const manager = screen.getByRole("tab",{name:"Facility Managers"});
   fireEvent.click(manager);
-  expect(screen.getByRole("tabpanel",{name:"Facility Managers"}).textContent).toContain("Report incidents, review evidence, configure blocks and teams, and track SLAs across floors.");
+  expect(screen.getByRole("tabpanel",{name:"Facility Managers"}).textContent).toContain("Report incidents, review evidence, configure blocks and teams, and track response deadlines across floors.");
   fireEvent.keyDown(manager,{key:"ArrowRight"});
   expect(screen.getByRole("tabpanel",{name:"Technicians"}).textContent).toContain("acknowledge the job");
 });

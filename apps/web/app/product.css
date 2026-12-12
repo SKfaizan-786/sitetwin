@@ -542,3 +542,23 @@ button.quick-step:hover {background:#e3eddd;}
   .sidebar nav > button:hover, .sidebar nav [aria-current] {background: #1e3f320d;}
   .sidebar nav [aria-current] {font-weight: 750;}
 }
+
+.demo-action {display:grid;justify-items:center;gap:.2rem}
+.demo-action small {font-size:.72rem;opacity:.85}
+.problem,.product-preview {border-block-start:1px solid var(--edge);padding:clamp(2rem,5vw,4rem) 0}
+.problem h2,.product-preview h2,.judges-page h1 {font-size:clamp(1.8rem,3.5vw,3rem);letter-spacing:-.05em;line-height:1.1}
+.problem p {max-width:68ch;margin-top:1rem;line-height:1.7}
+.preview-pair {display:grid;grid-template-columns:minmax(9rem,1fr) minmax(0,3fr);gap:clamp(1rem,4vw,4rem);align-items:end;margin-top:2rem}
+.preview-pair figure {margin:0;text-align:center}
+.preview-pair img {display:block;width:100%;height:auto;border:6px solid #253f34;border-radius:.9rem;box-shadow:0 12px 30px #203c321a}
+.preview-pair figure:first-child img {max-width:13rem;margin:auto;border-radius:1.5rem}
+.preview-pair figcaption {margin-top:1rem;font-weight:650;font-size:.9rem}
+.replay-button {padding:.4rem .8rem;border-radius:2rem;background:#e2ecd8;color:#213f35}
+.judges-page .quickstart li {padding:1.25rem;line-height:1.6}
+.judges-page .demo-action {width:fit-content;margin-top:.75rem}
+@media(prefers-reduced-motion:no-preference){
+  .floor-surface {transition:fill .65s ease}
+  .simulation .incident-toast {animation:incident-arrive .45s ease-out}
+  @keyframes incident-arrive {from {opacity:0;transform:translateY(3px)} to {opacity:1;transform:translateY(0)}}
+}
+@media(max-width:640px){.preview-pair {grid-template-columns:1fr;gap:2rem}}

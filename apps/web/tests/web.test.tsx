@@ -350,27 +350,36 @@ describe("manager and technician actions", () => {
   });
 
   it("labels bypassed sensors for an explicit P1 emergency even after assignment", () => {
-    const {rerender} = render(<TriageStepper progress={null} reason="critical_reported" issued/>);
+    const {rerender} = render(<TriageStepper progress={{sensors:"skipped", sops:"complete", work_order:"complete", twin:"complete", finished:true,
+      report:{incident_id:incidentId, evidence_revision:0, status:"open", priority:"P1", branch:"work_order", reason:"critical_reported", zone_confirmation_required:false}}}/>);
+    expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("100");
     expect(screen.getByText("Bypassed (P1 emergency fast-path)")).toBeTruthy();
     rerender(<TriageStepper progress={null} issued reason="critical_visible"/>);
     expect(screen.queryByText("Bypassed (P1 emergency fast-path)")).toBeNull();
   });
 
-  it("opens a resolved incident from its persisted activity row", async () => {
+  it.each([
+    ["Work order resolved", "Operations"], ["Technician acknowledged","Operations"],
+    ["Repair ready for verification","Operations"], ["Technician assigned by manager","Operations"],
+    ["Triage result · P1","Agent & MCP Trace"], ["Work order issued via MCP","Agent & MCP Trace"],
+    ["Technician dispatched via MCP","Agent & MCP Trace"],
+  ])("opens %s in %s", async (message, tab) => {
     request.mockImplementation(async url => {
       if (String(url).endsWith("twin/stream")) return new Response(null, {status: 403});
       if (String(url).endsWith("twin/activity")) return Response.json({items: [
-        {id: 1, order_id: incidentId, zone_id: zone.id, message: "Work order resolved", created_at: order.updated_at},
+        {id: 1, order_id: incidentId, zone_id: zone.id, message, created_at: order.updated_at},
       ]});
+      if (String(url).endsWith("/traces")) return Response.json([]);
       return Response.json({...order, status: "resolved", grounded_sops: []});
     });
     render(<Twin/>);
     act(() => {
       useTwin.getState().apply({type: "snapshot", data: {zones: [zone], work_orders: [], server_time: order.updated_at}});
     });
-    fireEvent.click(await screen.findByRole("button", {name: /Work order resolved/}));
+    fireEvent.click(await screen.findByRole("button", {name: new RegExp(message)}));
     const drawer = await screen.findByRole("dialog");
-    expect(await within(drawer).findByText(order.display_code)).toBeTruthy();
+    expect(await within(drawer).findByRole("tab", {name:tab, selected:true})).toBeTruthy();
+    if (tab === "Operations") expect(await within(drawer).findByText("Photo auto-purged after 24h (privacy policy)")).toBeTruthy();
   });
 
   it("lists Facility Manager first in the demo role picker", () => {
