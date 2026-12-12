@@ -10,7 +10,7 @@ import { useTwin, streamTwin } from "@/lib/twin-store";
 import { floorLabels, statusLabels, zoneSeeds } from "@/lib/zones";
 import { CustomPlan, FloorPlan, FloorSummary } from "./floor-plan";
 import { Sheet } from "./ui/sheet";
-import { OrderDetail, RepairVerification, readable } from "./orders";
+import { type DetailTab, OrderDetail, RepairVerification, readable } from "./orders";
 
 const connectionLabels = {
   connecting: "Connecting", live: "Live feed", reconnecting: "Reconnecting", unavailable: "Feed unavailable",
@@ -26,6 +26,7 @@ export function Twin({facilityName = "Demo Building", demo = true, onSetup,targe
   const {zones, orders, selectedZone, selectZone, clockOffset, connection} = useTwin();
   const [activity, setActivity] = useState<ActivityItem[]>([]);
   const [activityError, setActivityError] = useState(false);
+  const [initialTab, setInitialTab] = useState<DetailTab>("operations");
   const [orderId, setOrderId] = useState<string | null>(target?.incident ?? null);
   const [floorFilter, setFloorFilter] = useState(0);
   const [archivedOrder, setArchivedOrder] = useState<WorkOrderDetail | null>(null);
@@ -80,7 +81,8 @@ export function Twin({facilityName = "Demo Building", demo = true, onSetup,targe
     {label: "Critical zones", value: live ? zones.filter((row) => ["critical", "escalated"].includes(row.view_state)).length : "—", Icon: ShieldAlert},
   ];
 
-  function visit(zoneId: string, incidentId?: string) {
+  function visit(zoneId: string, incidentId?: string, tab: DetailTab = "operations") {
+    setInitialTab(tab);
     setOrderError(null);
     if (orderId !== incidentId) setArchivedOrder(null);
     if (orderError === incidentId) setOrderAttempt(attempt => attempt + 1);
@@ -123,7 +125,8 @@ export function Twin({facilityName = "Demo Building", demo = true, onSetup,targe
       </section><section className="panel activity-feed"><h2>Recent activity &amp; MCP feed</h2>
         {activityError && <p className="muted" role="status">Could not refresh activity. Retrying shortly.</p>}
         {activity.length ? <ul>{activity.map(item => <li key={item.id}>
-          <button className="activity-item" type="button" onClick={() => visit(item.zone_id, item.order_id)}>
+          <button className="activity-item" type="button" onClick={() => visit(item.zone_id, item.order_id,
+            item.message.startsWith("Triage result") || item.message.endsWith("via MCP") ? "trace" : "operations")}>
             <span><strong>{item.message}</strong><small>{zones.find(entry => entry.id === item.zone_id)?.label ?? "Incident"} · WO-{item.order_id.slice(0, 8).toUpperCase()}</small></span>
             <time dateTime={item.created_at} title={new Date(item.created_at).toLocaleString()}>{new Date(item.created_at).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})}</time>
           </button>
@@ -136,7 +139,7 @@ export function Twin({facilityName = "Demo Building", demo = true, onSetup,targe
       {drawerOrders.length > 1 && <label>Incident<SelectField label="Incident" value={selectedOrder?.id ?? ""} onValueChange={setOrderId}>
         {drawerOrders.map((entry) => <option key={entry.id} value={entry.id}>{entry.priority ?? "Draft"} · {readable(entry.status)} · {entry.display_code}</option>)}
       </SelectField></label>}
-      {selectedOrder && <OrderDetail key={selectedOrder.id} order={selectedOrder} role="manager" tag={zone} offset={clockOffset}/>}
+      {selectedOrder && <OrderDetail key={selectedOrder.id + initialTab} initialTab={initialTab} order={selectedOrder} role="manager" tag={zone} offset={clockOffset}/>}
     </Sheet>}
   </>;
 }

@@ -1,0 +1,8 @@
+[{
+      "relation": ["delegate_permission/common.handle_all_urls"],
+      "target": {
+        "namespace": "android_app",
+        "package_name": "dev.skfaizanuddin.sitetwin.twa",
+        "sha256_cert_fingerprints": ["D6:D0:B6:ED:95:0A:29:C3:5A:C8:9C:38:FA:D7:28:0E:D5:B3:6D:5F:3A:7A:C4:4B:4A:C4:DB:6F:87:A7:33:8F"]
+      }
+    }]

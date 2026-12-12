@@ -226,14 +226,16 @@ export function whatsAppLink(order: Pick<WorkOrder, "id"|"display_code"|"priorit
   return "https://wa.me/?text="+encodeURIComponent(lines.join("\n"));
 }
 
-export function OrderDetail({order, role, tag, offset, onChanged}: {
-  order: WorkOrder; role: Role; tag?: ZoneTag; offset?: number; onChanged?: (order?: WorkOrder) => void;
+export type DetailTab = "operations" | "trace";
+
+export function OrderDetail({order, role, tag, offset, onChanged, initialTab = "operations"}: {
+  order: WorkOrder; role: Role; initialTab?: DetailTab; tag?: ZoneTag; offset?: number; onChanged?: (order?: WorkOrder) => void;
 }) {
   const [detail, setDetail] = useState<WorkOrderDetail | null>(null);
   const [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0);
   const [actionOrder, setActionOrder] = useState<WorkOrder>();
-  const [tab, setTab] = useState<"operations" | "trace">("operations");
+  const [tab, setTab] = useState<DetailTab>(initialTab);
   const tabId = useId();
   useEffect(() => {
     const abort = new AbortController();
@@ -278,7 +280,7 @@ export function OrderDetail({order, role, tag, offset, onChanged}: {
         <h3><Camera size={17}/> Visual Evidence</h3>
         <div className="incident-evidence">
           {detail?.has_photo_thumbnail ? <PhotoThumbnail key={live.updated_at} id={live.id}/>
-            : <p className="muted">{detail ? "No retained photo." : "Loading evidence…"}</p>}
+            : <p className="muted">{detail ? "Photo auto-purged after 24h (privacy policy)" : "Loading evidence…"}</p>}
           <AcousticSignature profile={detail?.acoustic_profile}/>
           {role !== "technician" && detail?.reporter_note && <div className="reporter-note"><h4>Field note</h4><p>{detail.reporter_note}</p></div>}
         </div>

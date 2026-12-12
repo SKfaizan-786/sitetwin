@@ -1,15 +1,16 @@
 "use client";
 
+import { apkUrl, mobileAppUrl } from "@/lib/product-links";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Smartphone, X } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { useState } from "react";
 
-export function MobileApp({ sidebar = false }: { sidebar?: boolean }) {
+export function MobileApp({ sidebar = false, className }: { sidebar?: boolean; className?: string }) {
   const [origin, setOrigin] = useState("");
 
-  return <Dialog.Root open={Boolean(origin)} onOpenChange={(open) => setOrigin(open ? window.location.origin : "")}>
-    <Dialog.Trigger className={sidebar ? "mobile-app-trigger" : undefined}>
+  return <Dialog.Root open={Boolean(origin)} onOpenChange={(open) => setOrigin(open ? mobileAppUrl(window.location.origin) : "")}>
+    <Dialog.Trigger className={sidebar ? "mobile-app-trigger" : className}>
       {sidebar && <Smartphone size={16} aria-hidden="true"/>}
       {sidebar ? "Mobile app" : "Open on mobile"}
     </Dialog.Trigger>
@@ -24,6 +25,7 @@ export function MobileApp({ sidebar = false }: { sidebar?: boolean }) {
         <QRCodeSVG value={origin} size={192} level="M" marginSize={4} shapeRendering="crispEdges"
           role="img" title="QR code for this SiteTwin site"/>
         <a className="mobile-app-url" href={origin}>{origin}</a>
+        <a className="button button-primary" href={apkUrl}>Download Android APK (v1.0.0)</a>
         <ul className="mobile-app-instructions">
           <li><strong>Android Chrome</strong> · Menu → <b>Add to Home screen</b> (or Install app).</li>
           <li><strong>iOS Safari</strong> · Share → <b>Add to Home Screen</b>.</li>

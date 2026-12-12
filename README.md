@@ -1,18 +1,31 @@
 # SiteTwin
 
+[![CI](https://img.shields.io/github/actions/workflow/status/SKfaizan-786/sitetwin/ci.yml?branch=main&label=CI)](https://github.com/SKfaizan-786/sitetwin/actions/workflows/ci.yml) [![Live App](https://img.shields.io/badge/Live_App-SiteTwin-315746)](https://sitetwin.skfaizanuddin.dev) [![Release](https://img.shields.io/badge/Release-v1.0.0-blue)](https://github.com/SKfaizan-786/sitetwin/releases/tag/v1.0.0) [![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
+
 SiteTwin is a facility operations copilot. It turns a phone report into a work order grounded in a facility’s standard operating procedures (SOPs), shows the incident on a live floor plan, and escalates overdue critical incidents.
 
-**[Open SiteTwin live](https://sitetwin.skfaizanuddin.dev)**
+[Open SiteTwin live](https://sitetwin.skfaizanuddin.dev) · [Download Android APK (v1.0.0)](https://github.com/SKfaizan-786/sitetwin/releases/download/v1.0.0/SiteTwin.apk) · [Judge overview](https://sitetwin.skfaizanuddin.dev/judges)
 
 ## 30-second judge quickstart
 
-1. Select **Launch Live Demo** to enter the shared Demo Building without creating an account.
+1. Select **Try the demo** to enter the shared Demo Building without creating an account.
 2. Open **Report Incident**, choose a sample fault or capture a photo, confirm the zone, and select **Submit report**. Use synthetic evidence in the shared demo.
 3. Open **View on Digital Twin** and select the incident. Inspect **Agent & MCP Trace** for the SOP citation, tool calls, and dispatch outcome.
 
 To try manager onboarding, create a facility account, verify the six-digit email code, and add a building zone in **Facility Setup**.
 
 ## Architecture
+
+```mermaid
+flowchart LR
+    Phone[Resident phone] --> Web[Next.js workspace]
+    Web --> API[FastAPI]
+    API --> Assessment[PydanticAI assessment]
+    API --> MCP[Private MCP tools]
+    MCP --> DB[(PostgreSQL + pgvector)]
+    API --> DB
+    API -->|Server-sent events| Web
+```
 
 1. **Phone PWA** captures a photo, an optional three-second acoustic profile, and optional GPS. The building, floor, and zone tag anchors the report.
 2. **FastAPI and PydanticAI** assess evidence and apply dispatch policy. Critical reports can surface immediately, while insufficient evidence triggers a retake or manager review.
