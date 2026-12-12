@@ -113,7 +113,11 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
   return <div className="workspace">
     <aside className="sidebar">
       <div className="workspace-brand-bar">
-        <div className="brand"><div className="brand-symbol"><Building2 size={23}/></div><span>SiteTwin<small>Facility operations</small></span></div>
+        {!signedIn && role
+          ? <button type="button" className="brand brand-exit" onClick={() => void signOut()} disabled={pending !== null} aria-label="SiteTwin — exit demo">
+              <div className="brand-symbol"><Building2 size={23}/></div><span>SiteTwin<small>Facility operations</small></span>
+            </button>
+          : <div className="brand"><div className="brand-symbol"><Building2 size={23}/></div><span>SiteTwin<small>Facility operations</small></span></div>}
         <Dialog.Root open={menuOpen} onOpenChange={setMenuOpen}>
           <Dialog.Trigger className="workspace-menu-trigger"><Menu size={18}/>Menu</Dialog.Trigger>
           <Dialog.Portal>

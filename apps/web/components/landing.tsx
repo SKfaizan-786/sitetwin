@@ -1,12 +1,14 @@
 "use client";
 
+import * as Dialog from "@radix-ui/react-dialog";
 import Image from "next/image";
 import Link from "next/link";
-import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
-import { ArrowRight, AudioLines, BookOpenCheck, Building2, Droplets, Fan, Layers3, Smartphone, Wrench, Zap } from "lucide-react";
+import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent } from "react";
+import { ArrowRight, BookOpenCheck, Building2, Droplets, Fan, Layers3, Menu, Smartphone, Wrench, X, Zap } from "lucide-react";
+import { QRCodeSVG } from "qrcode.react";
 import type { Role } from "@/lib/contracts";
 import { BadgeIcon, useDemoEntry, Wordmark } from "./public-controls";
-import { apkUrl, repo } from "@/lib/product-links";
+import { apkUrl, mobileAppUrl, repo } from "@/lib/product-links";
 import { MobileApp } from "./mobile-app";
 import { PendingLabel } from "./ui/button";
 
@@ -28,11 +30,40 @@ function BuildingDrawing({incident}: {incident: boolean}) {
   </svg>;
 }
 
-
 const personas = [
-  {name: "Residents & Guards", icon: Smartphone, title: "Report a fault from your phone", body: "Capture a photo (plus an optional 3-second sound sample), pick the nearest zone, and submit the incident to your facility team."},
-  {name: "Facility Managers", icon: Building2, title: "Coordinate the response across floors", body: "Report incidents, review evidence, configure blocks and teams, and track response deadlines across floors."},
-  {name: "Technicians", icon: Wrench, title: "Take an assigned repair into the field", body: "Open the work order, check the repair instructions and zone, and acknowledge the job."},
+  {
+    name: "Residents & Guards",
+    icon: Smartphone,
+    title: "Report a fault from your phone",
+    body: "Capture a photo (plus an optional 3-second sound sample), pick the nearest zone, and submit the incident to your facility team.",
+    src: "/images/landing-phone-capture.png",
+    width: 381,
+    height: 828,
+    alt: "Resident phone report capture screen",
+    cropClass: "persona-crop-phone",
+  },
+  {
+    name: "Facility Managers",
+    icon: Building2,
+    title: "Coordinate the response across floors",
+    body: "Report incidents, review evidence, configure blocks and teams, and track response deadlines across floors.",
+    src: "/images/Digital-Twin.png",
+    width: 1868,
+    height: 980,
+    alt: "Live Digital Twin floorplan across facility floors",
+    cropClass: "persona-crop-floorplan",
+  },
+  {
+    name: "Technicians",
+    icon: Wrench,
+    title: "Take an assigned repair into the field",
+    body: "Open the work order, check the repair instructions and zone, and acknowledge the job.",
+    src: "/images/Technician.png",
+    width: 1863,
+    height: 981,
+    alt: "Technician My Assigned Jobs view with Field Repair Brief",
+    cropClass: "persona-crop-drawer",
+  },
 ];
 
 function PersonaPreview() {
@@ -50,36 +81,53 @@ function PersonaPreview() {
       <button key={name} id={"persona-" + i} role="tab" aria-selected={active === i} aria-controls="persona-panel"
         tabIndex={active === i ? 0 : -1} onClick={() => setActive(i)} onKeyDown={navigate}>{name}</button>)}</div>
     <article role="tabpanel" id="persona-panel" aria-labelledby={"persona-" + active} tabIndex={0}>
-      <BadgeIcon icon={persona.icon}/><div><h3>{persona.title}</h3><p>{persona.body}</p></div>
+      <div className="persona-copy">
+        <h3>{persona.title}</h3>
+        <p>{persona.body}</p>
+      </div>
+      <div className="persona-visual">
+        <Image src={persona.src} width={persona.width} height={persona.height} className={"persona-img " + persona.cropClass} sizes="(max-width: 760px) 100vw, 520px" alt={persona.alt}/>
+      </div>
     </article>
   </div>;
 }
 
 const workflow = [
-  {icon: AudioLines, title: "Capture in the field", body: "Take a photo, add an optional sound sample, and mark the location."},
+  {icon: Smartphone, title: "Capture in the field", body: "Take a photo, add an optional sound sample, and mark the location."},
   {icon: BookOpenCheck, title: "Get a checked diagnosis", body: "SiteTwin checks the evidence against your building’s repair procedures and flags uncertain findings for review."},
   {icon: Layers3, title: "Dispatch and track", body: "The right technician is assigned automatically. Follow the repair and its response deadline on a live floorplan."},
+];
+const telemetry = [
+  "Electrical arcing → technician assigned in 1.8s",
+  "Terrace tank overflow → SOP-PLUMB-01 cited",
+  "HVAC compressor vibration → auto-dispatched",
+  "Structural crack → SLA escalated",
 ];
 const domains = [
   {icon: Zap, name: "Electrical & Motor"}, {icon: Droplets, name: "Plumbing & Water"},
   {icon: Fan, name: "HVAC & AC"}, {icon: Building2, name: "Civil & Safety"},
 ];
 const phases = ["Floor 2 · Electrical fault detected", "Technician assigned", "Response deadline started"];
+const subscribeOrigin = () => () => {};
+const getOrigin = () => window.location.origin;
+const getServerOrigin = () => "";
 
 export function Landing({demoRole}: {demoRole?: Role}) {
   const demo = useDemoEntry(demoRole);
   const pending = <PendingLabel label="Opening demo..."/>;
   const [phase, setPhase] = useState(0);
   const [replay, setReplay] = useState(0);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const origin = useSyncExternalStore(subscribeOrigin, getOrigin, getServerOrigin);
   useEffect(() => {
     if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
     const timer = window.setInterval(() => setPhase(current => (current + 1) % phases.length), 3000);
     return () => window.clearInterval(timer);
   }, [replay]);
 
-  function demoAction(id: string) {
-    return <div className="demo-action"><button className="button button-primary" {...demo.buttonProps(id)}>
-      {demo.opening === id ? pending : "Try the demo"}</button><small>No login needed</small></div>;
+  function demoAction(id: string, className = "button button-primary") {
+    return <button className={className} {...demo.buttonProps(id)}>
+      {demo.opening === id ? pending : "Try the demo"}</button>;
   }
   const scrollFrame = useRef(0);
 
@@ -97,6 +145,7 @@ export function Landing({demoRole}: {demoRole?: Role}) {
   }, []);
 
   function scrollToSection(event: MouseEvent<HTMLAnchorElement>) {
+    setMenuOpen(false);
     if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey ||
         window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
 
@@ -125,20 +174,51 @@ export function Landing({demoRole}: {demoRole?: Role}) {
 
     scrollFrame.current = requestAnimationFrame(animate);
   }
+
+  const navLinks = <>
+    <a href="#how-it-works" onClick={scrollToSection}>How it works</a>
+    <a href="#preview" onClick={scrollToSection}>Preview</a>
+    <a href="#domains" onClick={scrollToSection}>Domains</a>
+    <a href="#mobile-app" onClick={scrollToSection}>Mobile app</a>
+    <Link href="/judges" onClick={() => setMenuOpen(false)}>For judges</Link>
+  </>;
+
   return <main className="public-shell">
-    <header className="public-nav"><Wordmark onClick={event => {
-      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-      event.preventDefault();
-      cancelAnimationFrame(scrollFrame.current);
-      const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-      window.scrollTo({top: 0, behavior: reducedMotion ? "instant" : "smooth"});
-    }}/>
-      <nav aria-label="Page sections"><a href="#how-it-works" onClick={scrollToSection}>How It Works</a><a href="#domains" onClick={scrollToSection}>Domains</a></nav>
-      <div className="nav-actions"><Link className="button button-ghost" href="/login">Sign In</Link>
-        {demoAction("nav")}</div>
+    <header className="public-nav">
+      <Wordmark onClick={event => {
+        if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+        event.preventDefault();
+        cancelAnimationFrame(scrollFrame.current);
+        const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+        window.scrollTo({top: 0, behavior: reducedMotion ? "instant" : "smooth"});
+      }}/>
+      <nav aria-label="Page sections">{navLinks}</nav>
+      <div className="nav-actions">
+        <Link className="button button-ghost" href="/login">Sign In</Link>
+        {demoAction("nav")}
+        <Dialog.Root open={menuOpen} onOpenChange={setMenuOpen}>
+          <Dialog.Trigger className="public-menu-trigger" aria-label="Open menu">
+            <Menu size={18} aria-hidden="true"/>Menu
+          </Dialog.Trigger>
+          <Dialog.Portal>
+            <Dialog.Overlay className="workspace-menu-scrim"/>
+            <Dialog.Content className="public-menu-drawer" aria-describedby={undefined}>
+              <header>
+                <Dialog.Title>Navigation</Dialog.Title>
+                <Dialog.Close className="dialog-close" aria-label="Close menu"><X size={20}/></Dialog.Close>
+              </header>
+              <nav aria-label="Mobile sections">{navLinks}</nav>
+              <div className="public-drawer-actions">
+                <Link className="button button-outline" href="/login" onClick={() => setMenuOpen(false)}>Sign In</Link>
+                {demoAction("drawer")}
+              </div>
+            </Dialog.Content>
+          </Dialog.Portal>
+        </Dialog.Root>
+      </div>
     </header>
     {demo.message && <aside className="demo-notice" role="status">{demo.message}</aside>}
-    <section className="landing-hero"><div><h1>From field report to <em>assigned repair.</em></h1>
+    <section className="landing-hero"><div><h1>From field report<br className="hero-break"/> to <em>assigned repair.</em></h1>
       <p>For housing societies, apartment complexes, and campuses. Residents snap a photo of a fault. SiteTwin checks it against your building’s repair procedures and assigns the right technician.</p>
       <div className="button-row">{demoAction("hero")}
         <Link className="button button-outline" href="/register">Create Your Facility Account</Link></div></div>
@@ -149,22 +229,81 @@ export function Landing({demoRole}: {demoRole?: Role}) {
         }}>Replay incident</button><span className="incident-toast" key={phase}>{phases[phase]}</span>
         </div></figure>
     </section>
-    <section className="problem"><h2>When a fault gets lost in the group chat</h2><p>A resident calls about a leak. Someone forwards a message. By the next shift, nobody knows who picked it up. SiteTwin gives each fault an owner and keeps its repair history in one place.</p></section>
-    <section id="how-it-works" className="workflow" aria-label="How SiteTwin works" tabIndex={-1}>{workflow.map(({icon,title,body}, index) =>
-      <article key={title}><span className="step-number">{String(index + 1).padStart(2, "0")}</span><BadgeIcon icon={icon}/><h2>{title}</h2><p>{body}</p></article>)}</section>
-    <section className="product-preview"><h2>Real product preview</h2>
-      <div className="preview-pair"><figure><Image src="/images/landing-phone-capture.png" width={381} height={828} alt="Resident report form on a phone"/>
-        <figcaption>1. Resident captures photo &amp; sound</figcaption></figure>
-      <figure><Image src="/images/landing-work-order.jpg" width={1864} height={922} alt="Manager’s work order beside the building floorplan"/>
-        <figcaption>2. Checked work order &amp; live floorplan</figcaption></figure></div></section>
+    <div id="how-it-works" className="how-it-works-block" tabIndex={-1}>
+      <aside className="telemetry" aria-label="Sample activity from Demo building">
+        <span className="ticker-label"><span className="status-dot" aria-hidden="true"/>Sample activity · Demo building</span>
+        <div className="ticker-window" tabIndex={0}><div className="ticker-track">{[false, true].map(copy =>
+          <ul key={String(copy)} aria-hidden={copy || undefined}>{telemetry.map(event => <li key={event}>{event}</li>)}</ul>)}</div></div>
+      </aside>
+      <section className="workflow-section" aria-label="How SiteTwin works">
+        <div className="workflow-intro">
+          <p className="eyebrow">The problem</p>
+          <p className="problem-copy">A resident calls about a leak and someone forwards a message—by the next shift nobody knows who picked it up, so SiteTwin gives each fault an owner and keeps its repair history in one place.</p>
+          <h2 className="section-heading">How SiteTwin fixes it</h2>
+        </div>
+        <div className="workflow">{workflow.map(({icon,title,body}, index) =>
+          <article key={title}><span className="step-number">{String(index + 1).padStart(2, "0")}</span><BadgeIcon icon={icon}/><h3>{title}</h3><p>{body}</p></article>)}</div>
+      </section>
+    </div>
+    <section id="preview" className="product-preview" tabIndex={-1}><h2>See a fault become a work order</h2>
+      <div className="preview-pair">
+        <figure className="preview-phone">
+          <div className="preview-frame"><Image src="/images/landing-phone-capture.png" width={381} height={828} sizes="(max-width: 800px) 360px, 240px" alt="Resident report form on a phone"/></div>
+          <figcaption>1. Resident captures photo and sound</figcaption>
+        </figure>
+        <figure className="preview-desktop">
+          <div className="preview-frame"><Image src="/images/landing-work-order.png" width={1864} height={922} sizes="(max-width: 800px) 100vw, 760px" alt="Manager’s work order beside the building floorplan"/></div>
+          <figcaption>2. Checked work order and live floorplan</figcaption>
+        </figure>
+      </div>
+    </section>
     <section id="domains" className="facility-use" tabIndex={-1}><div><h2>Four fault domains,<br/> one facility team</h2>
       <ul className="domain-list">{domains.map(({name,icon}) => <li key={name}><BadgeIcon icon={icon}/>{name}</li>)}</ul></div>
       <PersonaPreview/></section>
-    <footer className="public-footer"><div><Wordmark/><p>Built by SK Faizanuddin</p><a href="mailto:faizanuddinsk56@gmail.com">faizanuddinsk56@gmail.com</a>
-      <p>Photos auto-purge after 24 hours. We store no raw audio.</p></div>
-      <div><h3>Explore</h3><MobileApp/><a href={apkUrl}>Download Android APK (v1.0.0)</a><a href={repo}>GitHub repository</a>
-      <Link href="/judges">Hackathon &amp; Judge Overview</Link></div>
-      <div><h3>See SiteTwin in action</h3>{demoAction("footer")}<Link href="/register">Create an account <ArrowRight size={14}/></Link></div>
+    <section id="mobile-app" className="mobile-app-section" tabIndex={-1}>
+      <div className="mobile-app-copy">
+        <h2>Use it on your phone</h2>
+        <p>Scan the QR code to open SiteTwin on mobile, or install the Android package directly.</p>
+        <div className="button-row">
+          <MobileApp className="button button-outline"/>
+          <a className="button button-primary" href={apkUrl}>Download Android APK (v1.0.0)</a>
+        </div>
+      </div>
+      <div className="mobile-app-qr">
+        <QRCodeSVG value={mobileAppUrl(origin)} size={148} level="M" marginSize={4} shapeRendering="crispEdges" role="img" title="QR code to open SiteTwin on your phone"/>
+      </div>
+    </section>
+    <footer className="public-footer">
+      <div className="footer-brand">
+        <Wordmark/>
+        <p>Built by SK Faizanuddin</p>
+        <a href="mailto:faizanuddinsk56@gmail.com">faizanuddinsk56@gmail.com</a>
+        <p className="footer-privacy">Photos auto-purge after 24 hours. We store no raw audio.</p>
+      </div>
+      <div className="footer-right">
+        <div className="footer-groups">
+          <div className="footer-group">
+            <h3>Product</h3>
+            <ul className="footer-links">
+              <li><a href="#how-it-works" onClick={scrollToSection}>How it works</a></li>
+              <li><a href="#preview" onClick={scrollToSection}>Preview</a></li>
+              <li><a href="#domains" onClick={scrollToSection}>Domains</a></li>
+              <li><a href="#mobile-app" onClick={scrollToSection}>Mobile app</a></li>
+            </ul>
+          </div>
+          <div className="footer-group">
+            <h3>Project</h3>
+            <ul className="footer-links">
+              <li><Link href="/judges">For judges</Link></li>
+              <li><a href={repo}>GitHub repository</a></li>
+            </ul>
+          </div>
+        </div>
+        <div className="footer-ctas">
+          {demoAction("footer", "button cream-cta")}
+          <Link className="footer-account-link" href="/register">Create an account <ArrowRight size={15} aria-hidden="true"/></Link>
+        </div>
+      </div>
     </footer>
   </main>;
 }

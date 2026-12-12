@@ -1,16 +1,16 @@
 "use client";
 
-import { apkUrl } from "@/lib/product-links";
+import { apkUrl, mobileAppUrl } from "@/lib/product-links";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Smartphone, X } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { useState } from "react";
 
-export function MobileApp({ sidebar = false }: { sidebar?: boolean }) {
+export function MobileApp({ sidebar = false, className }: { sidebar?: boolean; className?: string }) {
   const [origin, setOrigin] = useState("");
 
-  return <Dialog.Root open={Boolean(origin)} onOpenChange={(open) => setOrigin(open ? window.location.origin : "")}>
-    <Dialog.Trigger className={sidebar ? "mobile-app-trigger" : undefined}>
+  return <Dialog.Root open={Boolean(origin)} onOpenChange={(open) => setOrigin(open ? mobileAppUrl(window.location.origin) : "")}>
+    <Dialog.Trigger className={sidebar ? "mobile-app-trigger" : className}>
       {sidebar && <Smartphone size={16} aria-hidden="true"/>}
       {sidebar ? "Mobile app" : "Open on mobile"}
     </Dialog.Trigger>

@@ -15,6 +15,7 @@ import {FacilitySetup} from "@/components/facility-setup";
 import {CustomPlan} from "@/components/floor-plan";
 import {whatsAppLink} from "@/components/orders";
 import {zoneSeeds} from "@/lib/zones";
+import {liveUrl} from "@/lib/product-links";
 import type {Incident} from "@/lib/contracts";
 
 const router=vi.hoisted(()=>({push:vi.fn(),replace:vi.fn(),refresh:vi.fn()}));
@@ -45,7 +46,7 @@ it.each([
   { trigger: "Open on mobile", page: <Landing/> },
   { trigger: "Mobile app", page: <Workspace initialRole="resident" available={[]} signedIn/> },
 ])("opens the current origin in a QR modal from $trigger and restores focus on close", async ({trigger, page}) => {
-  const reference = render(<QRCodeSVG value={window.location.origin} level="M" marginSize={4}/>);
+  const reference = render(<QRCodeSVG value={liveUrl} level="M" marginSize={4}/>);
   const expectedPath = reference.container.querySelector("path:last-child")?.getAttribute("d");
   reference.unmount();
 
@@ -58,7 +59,7 @@ it.each([
   expect(qr.tagName.toLowerCase()).toBe("svg");
   expect(expectedPath).toBeTruthy();
   expect(qr.querySelector("path:last-child")?.getAttribute("d")).toBe(expectedPath);
-  expect(dialog.getByRole("link", {name: window.location.origin}).getAttribute("href")).toBe(window.location.origin);
+  expect(dialog.getByRole("link", {name: liveUrl}).getAttribute("href")).toBe(liveUrl);
   expect(dialog.getByRole("link", {name: "Download Android APK (v1.0.0)"}).getAttribute("href")).toBe("https://github.com/SKfaizan-786/sitetwin/releases/download/v1.0.0/SiteTwin.apk");
   expect(dialog.getByText("Android Chrome")).toBeTruthy();
   expect(dialog.getByText("iOS Safari")).toBeTruthy();
@@ -78,9 +79,12 @@ it("links both account routes and starts a manager demo in one click",async()=>{
   expect(screen.getByRole("link",{name:/Create Your Facility Account/}).getAttribute("href")).toBe("/register");
   const entries = screen.getAllByRole("button",{name:"Try the demo"});
   expect(entries).toHaveLength(3);
-  expect(screen.getAllByText("No login needed")).toHaveLength(3);
+  expect(screen.queryByText("No login needed")).toBeNull();
+  const judgeLinks = screen.getAllByRole("link",{name:"For judges"});
+  expect(judgeLinks).toHaveLength(2);
+  judgeLinks.forEach(link => expect(link.getAttribute("href")).toBe("/judges"));
+  expect(screen.getByText("Sample activity · Demo building")).toBeTruthy();
   expect(screen.getByText(/housing societies, apartment complexes, and campuses/)).toBeTruthy();
-  expect(screen.getByRole("link", {name:"Hackathon & Judge Overview"}).getAttribute("href")).toBe("/judges");
   expect(screen.queryByText(/Judge Quickstart|Demo telemetry|CODEX_EVIDENCE/)).toBeNull();
   fireEvent.click(entries[1]);
   expect(screen.getByRole("button",{name:"Opening demo..."}).hasAttribute("disabled")).toBe(true);
@@ -111,7 +115,7 @@ it("eases section navigation and focuses the target after scrolling",()=>{
   const height = vi.spyOn(document.documentElement, "scrollHeight", "get").mockReturnValue(3000);
   vi.spyOn(target, "getBoundingClientRect").mockReturnValue(DOMRect.fromRect({y:1000}));
   try {
-    fireEvent.click(screen.getByRole("link", {name:"Domains"}));
+    fireEvent.click(within(screen.getByRole("navigation", {name:"Page sections"})).getByRole("link", {name:"Domains"}));
     expect(window.location.hash).toBe("#domains");
     frame.mock.calls[0][0](325);
     expect(scrollTo.mock.calls[0][0].top).toBeCloseTo(500);
@@ -345,7 +349,8 @@ it("plays the incident sequence, loops and replays on request",()=>{
 it("offers the judge quickstart, lifecycle, evidence and demo",async()=>{
   render(<JudgesPage/>);
   expect(screen.getByRole("heading",{name:"Judge Quickstart"})).toBeTruthy();
-  expect(screen.getByText("8. Automate")).toBeTruthy();
+  expect(screen.getByText("08")).toBeTruthy();
+  expect(screen.getByText("Automate")).toBeTruthy();
   for (const file of ["README.md","CODEX_EVIDENCE.md"]) {
     expect(screen.getByRole("link",{name:file}).getAttribute("href")).toMatch(file);
   }
