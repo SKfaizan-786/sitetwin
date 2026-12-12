@@ -1,8 +1,9 @@
 "use client";
 
+import * as Dialog from "@radix-ui/react-dialog";
 import { SelectField } from "./ui/select-field";
 
-import { Activity, Building2, Camera, CheckCircle2, ClipboardList, MapPinned, ShieldCheck } from "lucide-react";
+import { Activity, Building2, Camera, CheckCircle2, ClipboardList, MapPinned, Menu, ShieldCheck, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { roleLabels, type Role } from "@/lib/contracts";
@@ -28,6 +29,14 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
   const [role, setRole] = useState(initialRole);
   const [trade,setTrade]=useState(initialTrade);
   const router = useRouter();
+  const [menuOpen, setMenuOpen] = useState(false);
+  useEffect(() => {
+    if (!menuOpen || !window.matchMedia) return;
+    const desktop = window.matchMedia("(min-width: 768px)");
+    const closeOnDesktop = () => { if (desktop.matches) setMenuOpen(false); };
+    desktop.addEventListener("change", closeOnDesktop);
+    return () => desktop.removeEventListener("change", closeOnDesktop);
+  }, [menuOpen]);
   const [view, setView] = useState<"twin"|"intake"|"setup"|"reports">(initialSetup ? "setup" : "twin");
   const [target,setTarget]=useState<{incident:string;zone:string} | null>(null);
   const [showVerification, setShowVerification] = useState(emailVerified);
@@ -43,6 +52,7 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
   }, [showVerification]);
 
   function navigate(next: typeof view) {
+    setMenuOpen(false);
     setShowVerification(false);
     setTarget(null); setView(next);
     window.history.replaceState(null, "", next === "setup" ? "/setup" : "/workspace");
@@ -77,25 +87,11 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
   const reporter = role === "resident" || role === "guard";
   const reports = signedIn && reporter && view === "reports";
   const intake = (reporter && !reports) || (role === "manager" && view === "intake");
-  return <div className="workspace">
-    <aside className="sidebar">
-      <div className="brand"><div className="brand-symbol"><Building2 size={23}/></div><span>SiteTwin<small>Facility operations</small></span></div>
+  const accountControls = <>
       {role && <div className="site-label"><span className="site-icon"><MapPinned size={17}/></span><span>{facilityName}<small>Facility workspace</small></span></div>}
       {signedIn && <div className="account-profile"><strong>{userName}</strong><small>{role === "technician" && accountTrade ? technicianTitles[accountTrade] : roleLabels[role]}</small></div>}
-      <nav aria-label="Workspace navigation">
-        {role === "manager" && <>
-          <button aria-current={twin ? "page" : undefined} onClick={() => navigate("twin")}><Activity size={18}/>Digital Twin</button>
-          <button aria-current={intake ? "page" : undefined} onClick={() => navigate("intake")}><Camera size={18}/>Report Incident</button>
-          {signedIn && <button aria-current={view==="setup"?"page":undefined} onClick={()=>navigate("setup")}><Building2 size={18}/>Facility Setup</button>}
-        </>}
-        {reporter && (signedIn ? <>
-          <button aria-current={intake ? "page" : undefined} onClick={() => navigate("intake")}><Camera size={18}/>Report Incident</button>
-          <button aria-current={reports ? "page" : undefined} onClick={() => navigate("reports")}><ClipboardList size={18}/>My Reports</button>
-        </> : <span aria-current="page"><Camera size={18}/>Report Incident</span>)}
-        {role === "technician" && <span aria-current="page"><ClipboardList size={18}/>My Assigned Jobs</span>}
-      </nav>
       {available.length > 0 && <label className="role-switch"><ShieldCheck size={17}/> Demo role
-        <SelectField label="Demo role" disabled={pending !== null} value={role==="technician" && trade ? role+":"+trade : role} onValueChange={(value) => void switchRole(value as Role)}>
+        <SelectField label="Demo role" disabled={pending !== null} value={role==="technician" && trade ? role+":"+trade : role} onValueChange={(value) => void switchRole(value)}>
           {!role && <option value="" disabled>Choose a role</option>}
           {demoRoleOrder.filter(item=>available.includes(item) && (item!=="technician" || !trades.length || (role==="technician" && !trade))).map((item) => <option key={item} value={item}>{roleLabels[item]}</option>)}
           {trades.map(t=><option key={t} value={"technician:"+t}>Technician · {t}</option>)}
@@ -105,8 +101,43 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
       {role && <Button className="sign-out" variant="ghost" onClick={() => void signOut()} disabled={pending !== null} aria-busy={pending === "sign-out"}>
         {pending === "sign-out" ? <PendingLabel label="Signing out..."/> : "Sign out"}
       </Button>}</footer>
+  </>;
+  const tabs = [
+    {view: "twin", label: "Digital Twin", icon: Activity, allowed: role === "manager", active: twin},
+    {view: "intake", label: "Report Incident", short: "Report", icon: Camera, allowed: reporter || role === "manager", active: intake},
+    {view: "reports", label: "My Reports", icon: ClipboardList, allowed: signedIn && reporter, active: reports},
+    {view: "setup", label: "Facility Setup", short: "Setup", icon: Building2, allowed: signedIn && role === "manager", active: view === "setup"},
+    {view: "twin", label: "My Assigned Jobs", short: "My Jobs", icon: ClipboardList, allowed: role === "technician", active: true},
+  ] as const;
+
+  return <div className="workspace">
+    <aside className="sidebar">
+      <div className="workspace-brand-bar">
+        <div className="brand"><div className="brand-symbol"><Building2 size={23}/></div><span>SiteTwin<small>Facility operations</small></span></div>
+        <Dialog.Root open={menuOpen} onOpenChange={setMenuOpen}>
+          <Dialog.Trigger className="workspace-menu-trigger"><Menu size={18}/>Menu</Dialog.Trigger>
+          <Dialog.Portal>
+            <Dialog.Overlay className="workspace-menu-scrim"/>
+            <Dialog.Content className="workspace-menu" aria-describedby={undefined}>
+              <header><Dialog.Title>Menu</Dialog.Title>
+                <Dialog.Close className="dialog-close" aria-label="Close menu"><X size={20}/></Dialog.Close></header>
+              {accountControls}
+              {error && <p role="alert" className="error">{error}</p>}
+            </Dialog.Content>
+          </Dialog.Portal>
+        </Dialog.Root>
+      </div>
+      <nav aria-label="Workspace navigation">
+        {tabs.filter(tab => tab.allowed).map(tab => <button key={tab.label} aria-label={tab.label}
+          aria-current={tab.active ? "page" : undefined} onClick={() => navigate(tab.view)}>
+          <tab.icon size={18}/>{"short" in tab
+            ? <><span className="nav-long">{tab.label}</span><span className="nav-short">{tab.short}</span></>
+            : tab.label}
+        </button>)}
+      </nav>
+      <div className="sidebar-account">{accountControls}</div>
     </aside>
-    <main>
+    <main className={intake ? "report-main" : undefined}>
       <header className="page-header"><div>
         {role && <div className="breadcrumb">{facilityName} <span>/</span> {view === "setup" ? "Facility Setup" : twin ? "Digital Twin" : intake ? "Report Incident" : reports ? "My Reports" : "My Assigned Jobs"}</div>}
         <h1>{view === "setup" ? "Facility Setup" : twin ? "Digital Twin" : intake ? "Report an Incident" : reports ? "My Reports" : role === "technician" ? "My Assigned Jobs" : "SiteTwin Workspace"}</h1>
@@ -115,7 +146,7 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
       </div>
       {twin && <Button variant="outline" onClick={() => navigate("intake")}><Camera size={17}/>Report incident</Button>}
       </header>
-      {error && <p role="alert" className="error">{error}</p>}
+      {error && !menuOpen && <p role="alert" className="error">{error}</p>}
       {twin && <Twin target={target} onSetup={()=>navigate("setup")} facilityName={facilityName} demo={!signedIn}/>}
       {view === "setup" && showVerification && <p className="verification-banner" role="status">
         <CheckCircle2 size={19} aria-hidden="true"/>Email verified! Add your first building zone below to activate your Digital Twin.

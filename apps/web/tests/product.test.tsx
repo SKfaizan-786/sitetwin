@@ -24,6 +24,22 @@ beforeEach(()=>{vi.clearAllMocks();fetcher.mockReset().mockImplementation(async 
 afterEach(()=>{cleanup();vi.unstubAllGlobals();});
 function enter(label:string,value:string) {fireEvent.change(screen.getByLabelText(label),{target:{value}});}
 
+it("updates the mobile tabs after switching demo roles in Menu", async () => {
+  render(<Workspace initialRole="resident" available={["resident", "technician"]}/>);
+  const nav = within(screen.getByRole("navigation", {name: "Workspace navigation"}));
+  expect(nav.getAllByRole("button").map(button => button.getAttribute("aria-label"))).toEqual(["Report Incident"]);
+  fireEvent.click(screen.getByRole("button", {name: "Menu"}));
+  const menu = within(screen.getByRole("dialog", {name: "Menu"}));
+  expect(menu.getByRole("button", {name: "Mobile app"})).toBeTruthy();
+  expect(menu.getByRole("button", {name: "Sign out"})).toBeTruthy();
+  expect(menu.queryByRole("button", {name: "Change password"})).toBeNull();
+  fireEvent.keyDown(menu.getByRole("combobox", {name: "Demo role"}), {key: "Enter"});
+  fireEvent.click(screen.getByRole("option", {name: "Technician"}));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(nav.getAllByRole("button").map(button => button.getAttribute("aria-label"))).toEqual(["My Assigned Jobs"]);
+  expect(nav.getByRole("button", {name: "My Assigned Jobs"}).getAttribute("aria-current")).toBe("page");
+});
+
 it.each([
   { trigger: "Open on mobile", page: <Landing/> },
   { trigger: "Mobile app", page: <Workspace initialRole="resident" available={[]} signedIn/> },
@@ -185,10 +201,10 @@ it("shows the verification banner on arrival and guides an empty facility back t
   expect(screen.queryByText(confirmation)).toBeNull();
   const callout = "Configure at least one zone in Facility Setup before submitting an incident";
   expect(screen.queryByText(callout)).toBeNull();
-  expect(screen.getByRole("button", {name:"Submit report"}).hasAttribute("disabled")).toBe(true);
+  expect(screen.getAllByRole("button", {name:"Submit report"}).every(button => button.hasAttribute("disabled"))).toBe(true);
   expect(await screen.findByText(callout)).toBeTruthy();
   expect(screen.getByRole("link", {name:"Open Facility Setup"}).getAttribute("href")).toBe("/setup");
-  expect(screen.getByRole("button", {name:"Submit report"}).hasAttribute("disabled")).toBe(true);
+  expect(screen.getAllByRole("button", {name:"Submit report"}).every(button => button.hasAttribute("disabled"))).toBe(true);
 });
 
 it("posts a starter zone and technician to the facility APIs",async()=>{
