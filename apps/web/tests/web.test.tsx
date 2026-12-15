@@ -582,7 +582,11 @@ describe("manager and technician actions", () => {
     expect(screen.getByRole("button", {name: "Rerun Review"})).toBeTruthy();
     expect(screen.queryByRole("button", {name: "Dismiss Review"})).toBeNull();
     fireEvent.click(screen.getByRole("button", {name: "Resolve"}));
+    expect(screen.queryByRole("button", {name: "Resolve"})).toBeNull();
     fireEvent.click(screen.getByRole("button", {name: "Confirm Resolution"}));
+    const confirmation = screen.getByRole("group", {name: "Confirm incident action"});
+    expect(within(confirmation).getByRole("status").textContent).toBe("Resolving work order…");
+    expect(screen.queryByText("Updating incident…")).toBeNull();
     await screen.findByText("Incident closed.");
     const review = request.mock.calls.find(([url]) => String(url).endsWith("/review"));
     expect(JSON.parse(String(review?.[1]?.body)).action).toBe("resolve");

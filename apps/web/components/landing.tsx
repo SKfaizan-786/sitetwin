@@ -1,6 +1,8 @@
 "use client";
 
 import * as Dialog from "@radix-ui/react-dialog";
+import workOrderPreview from "@/public/images/landing-work-order.png";
+import phonePreview from "@/public/images/landing-phone-capture.png";
 import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent } from "react";
@@ -36,9 +38,9 @@ const personas = [
     icon: Smartphone,
     title: "Report a fault from your phone",
     body: "Capture a photo (plus an optional 3-second sound sample), pick the nearest zone, and submit the incident to your facility team.",
-    src: "/images/landing-phone-capture.png",
-    width: 381,
-    height: 828,
+    src: phonePreview,
+    width: 1320,
+    height: 2868,
     alt: "Resident phone report capture screen",
     cropClass: "persona-crop-phone",
   },
@@ -249,11 +251,11 @@ export function Landing({demoRole}: {demoRole?: Role}) {
     <section id="preview" className="product-preview" tabIndex={-1}><h2>See a fault become a work order</h2>
       <div className="preview-pair">
         <figure className="preview-phone">
-          <div className="preview-frame"><Image src="/images/landing-phone-capture.png" width={381} height={828} sizes="(max-width: 800px) 360px, 240px" alt="Resident report form on a phone"/></div>
+          <div className="preview-frame"><Image src={phonePreview} width={1320} height={2868} sizes="(max-width: 800px) 240px, 216px" alt="Resident report form on a phone"/></div>
           <figcaption>1. Resident captures photo and sound</figcaption>
         </figure>
         <figure className="preview-desktop">
-          <div className="preview-frame"><Image src="/images/landing-work-order.png" width={1864} height={922} sizes="(max-width: 800px) 100vw, 760px" alt="Manager’s work order beside the building floorplan"/></div>
+          <div className="preview-frame"><Image src={workOrderPreview} width={1554} height={981} sizes="(max-width: 800px) 100vw, 820px" alt="Manager’s work order beside the building floorplan"/></div>
           <figcaption>2. Checked work order and live floorplan</figcaption>
         </figure>
       </div>

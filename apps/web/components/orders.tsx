@@ -72,7 +72,7 @@ export function OrderActions({order, tag, role, simulationEnabled, onChanged}: {
   const [confirming, setConfirming] = useState<"dismiss" | "resolve" | null>(null);
   const resolutionBox=useRef<HTMLDivElement>(null);
   useEffect(()=>{
-    if(confirming==="resolve"){
+    if(confirming){
       resolutionBox.current?.focus({preventScroll:true});
       resolutionBox.current?.scrollIntoView?.({block:"center",behavior:window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth"});
     }
@@ -164,14 +164,14 @@ export function OrderActions({order, tag, role, simulationEnabled, onChanged}: {
           <Button disabled={!!busy || !chosen || (heldP1 && !safetyCleared)} onClick={() => void run("assign")}>Assign Technician</Button>
         </>}
     </div>}
-    <div className="button-row">
+    {!confirming && <div className="button-row">
       {canConfirm && <Button disabled={!!busy} onClick={() => run("confirm")}>Confirm Zone</Button>}
       {canRerun && <Button variant="outline" disabled={!!busy} onClick={() => run("rerun")}><RefreshCw size={15}/>Rerun Review</Button>}
-      {isManager && review && <Button variant="outline" disabled={!!busy} onClick={() => setConfirming("dismiss")}>Dismiss Review</Button>}
+      {isManager && review && <Button variant="outline" disabled={!!busy} onClick={() => {setFeedback(""); setConfirming("dismiss");}}>Dismiss Review</Button>}
       {canAck && <Button disabled={!!busy} onClick={() => run("acknowledge")}><CheckCircle2 size={16}/>Acknowledge</Button>}
-      {isManager && issued && <Button variant="outline" disabled={!!busy} onClick={() => setConfirming("resolve")}>Resolve</Button>}
+      {isManager && issued && <Button variant="outline" disabled={!!busy} onClick={() => {setFeedback(""); setConfirming("resolve");}}>Resolve</Button>}
       {canSimulate && <Button variant="ghost" disabled={!!busy} onClick={() => run("simulate")}><Timer size={15}/>Simulate SLA Breach</Button>}
-    </div>
+    </div>}
     {canComplete && <form className="repair-form" onSubmit={(event) => {event.preventDefault(); void run("complete");}}>
       <label>Repair note (optional)
         <input type="text" value={repairNote} maxLength={240} disabled={!!busy} onChange={(event) => setRepairNote(event.target.value)}/>
@@ -181,11 +181,14 @@ export function OrderActions({order, tag, role, simulationEnabled, onChanged}: {
     {confirming && <div ref={resolutionBox} tabIndex={-1} role="group" aria-label="Confirm incident action" className={"confirm-box "+(confirming==="resolve"?"resolution-box":"")}>
       <p>{confirming === "resolve" ? "Resolve Work Order & Clear Zone Alert?" : "Dismiss this report?"}</p>
       <div className="button-row">
-        <Button variant={confirming==="resolve"?"default":"danger"} disabled={!!busy} onClick={() => run(confirming)}>{confirming === "resolve" ? "Confirm Resolution" : "Confirm dismissal"}</Button>
+        <Button variant={confirming==="resolve"?"default":"danger"} disabled={!!busy} aria-busy={!!busy} onClick={() => run(confirming)}>
+          {busy ? <span role="status">{confirming === "resolve" ? "Resolving work order…" : "Dismissing report…"}</span>
+            : confirming === "resolve" ? "Confirm Resolution" : "Confirm dismissal"}
+        </Button>
         <Button variant="ghost" disabled={!!busy} onClick={() => setConfirming(null)}>Cancel</Button>
       </div>
     </div>}
-    {(feedback || busy) && <small role="status">{busy ? "Updating incident…" : feedback}</small>}
+    {(feedback || (busy && !confirming)) && <small role="status">{busy ? "Updating incident…" : feedback}</small>}
   </div>;
 }
 
@@ -324,7 +327,7 @@ export function OrderDetail({order, role, tag, offset, onChanged, initialTab = "
       </section>
       {role==="technician" && <small className="muted">The facility manager verifies the completed work and closes the order.</small>}
       </div>
-      <div className="job-action-bar">
+      <div className={role === "manager" ? "job-action-bar manager-actions" : "job-action-bar"}>
       <OrderActions order={live} tag={tag} role={role} simulationEnabled={detail?.can_simulate_sla_breach} onChanged={(next) => {
         if (next) setActionOrder(next);
         setRefresh((n) => n + 1);

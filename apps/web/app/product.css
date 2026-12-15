@@ -284,6 +284,16 @@ button.quick-step:hover {background:#e3eddd;}
 .shift-summary dl>div {display:flex;align-items:baseline;justify-content:space-between;gap:.75rem;padding:.65rem 0;border-bottom:1px solid var(--edge);}
 .shift-summary dd {font-weight:650;font-variant-numeric:tabular-nums;}
 .job-action-bar {display:flex;align-items:center;flex-wrap:wrap;gap:.65rem;border-top:1px solid var(--edge);padding-top:.8rem;}
+.manager-actions {padding-bottom:.5rem;}
+.manager-actions .order-actions {display:contents;}
+.manager-actions .order-actions > .button-row:empty {display:none;}
+.manager-actions .manual-assignment,.manager-actions .confirm-box,.manager-actions small[role=status] {flex:1 0 100%;min-width:0;}
+.manager-actions small[role=status] {order:-1;padding:.65rem .8rem;color:#254636;background:var(--field);border-radius:.5rem;overflow-wrap:anywhere;}
+.manager-actions .share-action {margin-left:auto;text-decoration:none;}
+@media (max-width: 540px) {
+  .manager-actions .share-action,.manager-actions .button-row {width:100%;}
+  .manager-actions .button-row .button {flex:1 1 auto;}
+}
 .job-list .floor-filters {margin:.25rem 0;}
 .job-detail:focus-visible,.member-scroll:focus-visible {outline:3px solid var(--focus-border);outline-offset:3px;}
 .job-detail .job-action-bar {background:var(--paper);min-height:3.6rem;}
@@ -370,7 +380,9 @@ button.quick-step:hover {background:#e3eddd;}
 .activity-feed ul {max-height:340px;overflow-y:auto;padding-right:.25rem;}
 .activity-feed li {padding:0;}
 .activity-item {display:flex;flex-wrap:wrap;justify-content:space-between;gap:.2rem .5rem;width:100%;padding:.55rem .3rem;text-align:left;border-radius:.35rem;}
-.activity-item > span {flex:1 1 10rem;}
+.activity-item > span {display:contents;}
+.activity-item strong {width:100%;}
+.activity-item small {flex:1 1 9rem;}
 .activity-item:hover {background:var(--field);}
 .activity-item:focus-visible {outline-offset:-3px;}
 .activity-item small,.my-reports small,.my-reports time {display:block;color:var(--muted);}
@@ -435,14 +447,8 @@ button.quick-step:hover {background:#e3eddd;}
 .workspace .metric svg {color: #305440;}
 .workspace .metric span {font-size: .82rem;}
 .dashboard-grid {gap: .85rem;}
-@media (min-width: 1024px) and (min-height: 720px) {
-  .workspace-content:has(.dashboard-grid) {display: flex; flex-direction: column;}
-  .dashboard-grid {flex: 1; min-height: 0; grid-template-rows: minmax(0, 1fr);}
-  .dashboard-rail {align-self: stretch; min-height: 0; grid-template-rows: repeat(2, minmax(0, auto));}
-  .dashboard-rail > .panel {display: flex; flex-direction: column; min-height: 0;}
-  .dashboard-rail .queue-list {max-height: none;}
-  .dashboard-rail .queue-item:focus-visible {outline-offset: -3px;}
-}
+.workspace-content:has(.dashboard-grid) {padding-bottom:2rem;}
+.dashboard-rail .queue-item:focus-visible {outline-offset: -3px;}
 .map-panel, .queue-panel, .activity-feed {padding: .95rem 1.05rem;}
 .map-panel .panel-heading {margin-bottom: .55rem;}
 .map-panel .panel-heading h2, .queue-panel h2, .activity-feed h2, .tech-orders h2, .roster h2 {
