@@ -88,6 +88,20 @@ def test_short_sop_ids_resolve_metadata_and_keep_same_domain_secondary():
     assert [part.evidence_chunk_id for part in approval.parts] == [primary.chunk_id]
 
 
+def test_grounded_spares_are_persisted_once_regardless_of_case():
+    primary = hit("SOP-PLUMB-03", "minor-fitting-leak", spares="Washer, gasket")
+    _, approval = evaluate(
+        ["SOP-PLUMB-03"],
+        [primary],
+        parts=[
+            {"name": name, "part_number": None, "citation_id": "SOP-PLUMB-03"}
+            for name in ("Washer", "WASHER", "washer")
+        ],
+    )
+    assert approval is not None
+    assert [part.name for part in approval.parts] == ["Washer"]
+
+
 @pytest.mark.parametrize(
     ("ids", "rejected"),
     [

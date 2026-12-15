@@ -231,6 +231,25 @@ export function whatsAppLink(order: Pick<WorkOrder, "id"|"display_code"|"priorit
 
 export type DetailTab = "operations" | "trace";
 
+function suggestedSpares(sopLines: string[], proposed: WorkOrder["parts"]) {
+  const normalize = (value: string) => value.trim().toLowerCase().replace(/\s+/g, " ");
+  const bullets = new Map<string, {text: string; numbers: Map<string, string>}>();
+  for (const text of sopLines) {
+    const key = normalize(text);
+    if (key && !bullets.has(key)) bullets.set(key, {text, numbers: new Map()});
+  }
+  const groundedLines = [...bullets.keys()];
+  for (const {name, part_number: number} of proposed) {
+    const nameKey = normalize(name);
+    const key = groundedLines.find(line => line.includes(nameKey)) ?? nameKey;
+    if (!key) continue;
+    const bullet = bullets.get(key) ?? {text: name, numbers: new Map()};
+    if (number && !key.includes(normalize(number))) bullet.numbers.set(normalize(number), number);
+    bullets.set(key, bullet);
+  }
+  return [...bullets.values()];
+}
+
 export function OrderDetail({order, role, tag, offset, onChanged, initialTab = "operations"}: {
   order: WorkOrder; role: Role; initialTab?: DetailTab; tag?: ZoneTag; offset?: number; onChanged?: (order?: WorkOrder) => void;
 }) {
@@ -252,6 +271,7 @@ export function OrderDetail({order, role, tag, offset, onChanged, initialTab = "
   const live = [order, detail, actionOrder].reduce<WorkOrder>((latest, candidate) =>
     candidate && Date.parse(candidate.updated_at) >= Date.parse(latest.updated_at) ? candidate : latest, order);
   const sops = detail?.grounded_sops ?? [];
+  const spares = suggestedSpares(sops.flatMap(sop => sop.common_spares), live.parts);
   const location = detail?.location;
   const demoLocation = location?.building_code === "demo" && zoneSeeds.some(zone => zone.id === live.zone_id);
   const observations = live.assessment?.observations ?? [];
@@ -315,14 +335,11 @@ export function OrderDetail({order, role, tag, offset, onChanged, initialTab = "
           ))}</ul> : <p className="muted">No grounded safety checklist.</p>}
         </div>
         <div><h4>Suggested Spares to Carry</h4>
-          {sops.some((sop) => sop.common_spares.length) && <ul>{sops.flatMap((sop) => sop.common_spares.map((item, index) =>
-            <li key={sop.chunk_id + index}>{item}</li>,
-          ))}</ul>}
-          {live.parts.length > 0 && <ul>{live.parts.map((part, index) => <li key={part.evidence_chunk_id + index}>
-            {part.name}{part.part_number && " · " + part.part_number}
-          </li>)}</ul>}
-          {live.part_disposition === "verify_on_site" && !sops.some(sop=>sop.common_spares.some(line=>/verify (suitability|compatibility) on site/i.test(line))) ? <p className="muted">Verify compatibility on site.</p>
-            : !sops.some((sop) => sop.common_spares.length) && !live.parts.length && <p className="muted">No spares recommended.</p>}
+          {spares.length > 0 && <ul>{spares.map(({text, numbers}) =>
+            <li key={text}>{text}{numbers.size > 0 && " · " + [...numbers.values()].join(", ")}</li>,
+          )}</ul>}
+          {live.part_disposition === "verify_on_site" && !spares.some(({text}) => /verify (suitability|compatibility) on site/i.test(text)) ? <p className="muted">Verify compatibility on site.</p>
+            : !spares.length && <p className="muted">No spares recommended.</p>}
         </div>
       </section>
       {role==="technician" && <small className="muted">The facility manager verifies the completed work and closes the order.</small>}

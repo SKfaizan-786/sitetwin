@@ -273,7 +273,7 @@ export function Intake({demo = true, onConfigure, onViewTwin, onSubmitted}: {
   if (result && !retake) return <section className="panel intake-form">
     <h2>Report received</h2>
     <p className="muted">Incident <span className="mono">{"WO-"+result.incident_id.slice(0,8).toUpperCase()}</span></p>
-    <p>{result.priority && <strong>{result.priority} · </strong>}{result.status.replaceAll("_", " ")}{result.reason ? " · " + result.reason.replaceAll("_", " ") : ""}</p>
+    {result.status !== "needs_review" && <p>{result.priority && <strong>{result.priority} · </strong>}{result.status.replaceAll("_", " ")}{result.reason ? " · " + result.reason.replaceAll("_", " ") : ""}</p>}
     <TriageStepper progress={progress} reason={result.reason} needsReview={result.status==="needs_review"} issued={result.branch==="work_order" && result.status==="assigned"}/>
     {error && <p role="alert" className="error">{error}</p>}
     <div className="button-row">

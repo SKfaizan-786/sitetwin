@@ -30,6 +30,7 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
   const [role, setRole] = useState(initialRole);
   const [trade,setTrade]=useState(initialTrade);
   const router = useRouter();
+  const [setupBusy,setSetupBusy] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   useEffect(() => {
     if (!menuOpen || !window.matchMedia) return;
@@ -152,6 +153,7 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
         <p>{view === "setup" ? "Configure your locations and shared maintenance team." : twin ? "Monitor facility conditions and act on live incidents." : intake ? "Capture evidence and tag the location to begin triage." : reports ? "Track the incidents you submitted." :
           role === "technician" ? (signedIn ? [userName,accountTrade?.replaceAll("_"," ")].filter(Boolean).join(" · ") : trade ? "Demo "+trade+" Technician · "+trade : "Review your assigned jobs.") : "Sign in to access your facility."}</p>
       </div>
+      {view==="setup" && signedIn && role==="manager" && <Button variant="outline" disabled={setupBusy} onClick={()=>navigate("twin")}><MapPinned size={17}/>View Digital Twin</Button>}
       {twin && <Button variant="outline" onClick={() => navigate("intake")}><Camera size={17}/>Report incident</Button>}
       </header>
       {error && !menuOpen && <p role="alert" className="error">{error}</p>}
@@ -160,7 +162,7 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
         {view === "setup" && showVerification && <p className="verification-banner" role="status">
           <CheckCircle2 size={19} aria-hidden="true"/>Email verified! Add your first building zone below to activate your Digital Twin.
         </p>}
-        {view==="setup" && role==="manager" && signedIn && <FacilitySetup slug={facilitySlug} onTwin={()=>navigate("twin")}/>}
+        {view==="setup" && role==="manager" && signedIn && <FacilitySetup slug={facilitySlug} onBusyChange={setSetupBusy}/>}
         {(reporter || intake) && <div hidden={reports}><Intake
           key={role}
           demo={!signedIn}

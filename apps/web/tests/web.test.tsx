@@ -155,7 +155,8 @@ describe("phone evidence", () => {
     fireEvent.change(screen.getByLabelText("Field note"),{target:{value:"  Pump hums  "}});
     fireEvent.click(screen.getByRole("button", {name: "Submit report"}));
     await screen.findByText("Report received");
-    expect(screen.getAllByText("Awaiting manager review")).toHaveLength(2);
+    expect(screen.getByText("Saved for manager review")).toBeTruthy();
+    expect(screen.queryByText("Unavailable", {exact:true})).toBeNull();
     const [url, init] = request.mock.calls[0];
     const body = init?.body as FormData;
     expect(url).toBe("/api/backend/reports");
@@ -335,6 +336,21 @@ describe("manager and technician actions", () => {
     expect(screen.getByText("Coupling.")).toBeTruthy();
     expect(screen.queryByText("Assigned Technician")).toBeNull();
     expect(screen.queryByRole("button", {name: "Assign Technician"})).toBeNull();
+  });
+
+  it("shows one spares bullet when proposed and SOP spares overlap", async () => {
+    const text = "Correct-size filter, approved temperature sensor";
+    const withParts = {...order, parts: [
+      {name:"CORRECT-SIZE FILTER", part_number:null, evidence_chunk_id:"chunk"},
+      {name:"Approved temperature sensor", part_number:"TS-10", evidence_chunk_id:"chunk"},
+    ]};
+    request.mockResolvedValue(Response.json({...withParts, grounded_sops:[
+      {chunk_id:"chunk", safety:[], common_spares:[text, text.toUpperCase()]},
+    ]}));
+    render(<OrderDetail order={withParts} role="manager"/>);
+    const spares = screen.getByRole("heading",{name:"Suggested Spares to Carry"}).parentElement!;
+    await within(spares).findByText(text + " · TS-10");
+    expect(within(spares).getAllByRole("listitem")).toHaveLength(1);
   });
 
   it.each(["resident", "guard"] as const)("shows a signed-in %s their reports without opening the twin", async role => {

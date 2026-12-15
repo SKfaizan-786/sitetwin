@@ -475,16 +475,24 @@ def grounded_parts(
         if hit.chunk_id in approved_chunks.values()
     }
     parts = []
+    seen: set[tuple[str, str | None]] = set()
     for part in proposal.parts:
         chunk_id = approved_chunks.get(part.citation_id)
         if chunk_id is None:
             continue
         text = spares.get(chunk_id, "")
         if all(
-            re.search(rf"(?<![\w-]){re.escape(token)}(?![\w-])", text)
-            for token in (part.name, part.part_number)
+            re.search(rf"(?<![\w-]){re.escape(token)}(?![\w-])", text, flags)
+            for token, flags in ((part.name, re.IGNORECASE), (part.part_number, 0))
             if token is not None
         ):
+            key = (
+                " ".join(part.name.casefold().split()),
+                part.part_number.casefold() if part.part_number else None,
+            )
+            if key in seen:
+                continue
+            seen.add(key)
             parts.append(
                 ApprovedPart(
                     name=part.name,

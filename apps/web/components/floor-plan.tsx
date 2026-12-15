@@ -1,7 +1,7 @@
 "use client";
 
 import { Building2, Droplets, Wind, Zap } from "lucide-react";
-import {useState} from "react";
+import {useEffect, useRef, useState} from "react";
 import { statusLabels, zoneSeeds } from "@/lib/zones";
 import type { Incident, Zone } from "@/lib/contracts";
 import { countdown, useClock } from "./orders";
@@ -82,6 +82,79 @@ function floorRank(code:string) {
   return /^(terrace|roof|t)$/.test(floor) ? Infinity : Number.MAX_SAFE_INTEGER;
 }
 
+function shorten(text:string, limit:number) {
+  return text.length > limit ? text.slice(0,limit-1)+"\u2026" : text;
+}
+
+function wing(zone:Zone) {
+  const floor = zone.floor_code.toLowerCase().replace(/[ _-]/g,"");
+  if (floorRank(floor)<0 || /^(basement|service|utility|parking)/.test(floor)) return "service";
+  if (floor==="t" || /^(terrace|roof)/.test(floor)) return "roof";
+  return "main";
+}
+
+// Each pair of room banks faces a shared passage. Rebalance the last
+// bank instead of leaving empty cells when a floor has an odd room count.
+function blueprint(zones:Zone[], compact:boolean) {
+  const width = compact ? 400 : 714;
+  const service = zones.filter(z=>wing(z)==="service");
+  const roof = zones.filter(z=>wing(z)==="roof");
+  const main = zones.filter(z=>wing(z)==="main");
+  const rooms: {zone:Zone;x:number;y:number;w:number;h:number;door:"top"|"bottom"|"left"|"right"}[] = [];
+  const passages: {x:number;y:number;w:number;label:string}[] = [];
+  const single = zones.length===1;
+  // A large service or roof group needs its own passage instead of
+  // stretching a small adjacent group to the full height of the plan.
+  const longestWing = Math.max(service.length,roof.length);
+  const sideWings = !compact && main.length>0 && longestWing>0 && longestWing<=Math.max(2,Math.ceil(main.length/2));
+  const paired = !sideWings && service.length>0 && roof.length>0 && longestWing<=2*Math.min(service.length,roof.length);
+  const core = single ? (compact ? 88 : 154) : 0;
+  const left = sideWings && service.length ? 182 : 20;
+  const right = width - (sideWings && roof.length ? 182 : 20) - core;
+  let y = 36;
+
+  function banks(group:Zone[], label:string) {
+    if (!group.length) return;
+    const span = right-left;
+    const columns = Math.max(1,Math.floor(span/158));
+    const rows = Math.ceil(group.length/columns);
+    const count = Math.max(group.length>1 ? 2 : 1, rows);
+    const wingHeight = sideWings ? 40+152*longestWing : 0;
+    const h = Math.max(group.length===1 ? 178 : 138, (wingHeight-36*Math.ceil(count/2))/count);
+    let start = 0;
+    for (let row=0;row<count;row++) {
+      const size = Math.ceil((group.length-start)/(count-row));
+      const pitch = span/size;
+      for(let i=0;i<size;i++) {
+        rooms.push({zone:group[start++],x:left+i*pitch+5,y:y+5,w:pitch-10,h:h-10,door:row%2 ? "top" : "bottom"});
+      }
+      y+=h;
+      if (row%2===0) {
+        passages.push({x:left,y:y+18,w:span,label:row===0 ? label : "COMMON CORRIDOR"});
+        y+=36;
+      }
+    }
+  }
+  if (!sideWings && !paired) banks(service,"SERVICE WING");
+  banks(main,"COMMON CORRIDOR");
+  if (!sideWings && !paired) banks(roof,"ROOF WING");
+
+  // On phones, put both wings across the end of the main passage.
+  const setback = paired ? y+34 : 76;
+  const wingWidth = paired ? (width-40)/2 : 162;
+  if (paired) y = setback+152*longestWing;
+  function side(group:Zone[], x:number, door:"left"|"right") {
+    const pitch = (y-setback)/group.length;
+    group.forEach((zone,i)=>rooms.push({zone,x:x+5,y:setback+i*pitch+5,w:wingWidth-10,h:pitch-10,door}));
+  }
+  if (sideWings || paired) {
+    if (service.length) side(service,20,"right");
+    if (roof.length) side(roof,width-20-wingWidth,"left");
+  }
+  const wall = paired ? `M20 36H${width-20}V${y}H20Z` : `M20 ${setback}H${left}V36H${right}V${setback}H${width-20}V${y}H20Z`;
+  return {width,height:y+20,wall,rooms,passages,core,setback,wingWidth};
+}
+
 export function CustomPlan({zones, selected, offset, onSelect}:{
   zones:Zone[]; selected:string|null; offset:number; onSelect:(id:string)=>void;
 }) {
@@ -95,30 +168,52 @@ export function CustomPlan({zones, selected, offset, onSelect}:{
   const active=filter && floors.includes(filter)?filter:null;
   const rooms=blockZones.sort((a,b)=>
     floors.indexOf(a.floor_code)-floors.indexOf(b.floor_code) || a.building_code.localeCompare(b.building_code,undefined,{numeric:true}) || a.label.localeCompare(b.label));
-  const columns=rooms.length<=4 ? 2 : 3;
-  const rows=Math.ceil(rooms.length/columns);
-  const height=60+rows*150;
+  const container=useRef<HTMLDivElement>(null);
+  const [compact,setCompact]=useState(false);
+  useEffect(()=>{
+    if (!container.current || typeof ResizeObserver==="undefined") return;
+    const observer=new ResizeObserver(([entry])=>setCompact(entry.contentRect.width<535));
+    observer.observe(container.current);
+    return ()=>observer.disconnect();
+  },[]);
+  const {width,height,wall,rooms:plan,passages,core,setback,wingWidth}=blueprint(rooms,compact);
   return <>{blocks.length>1 && <div className="block-tabs" role="group" aria-label="Choose block">
     {blocks.map(code=><button key={code} aria-pressed={block===code} onClick={()=>{setBlock(code);setFilter(null);}}>{code.replace(/[-_]/g," ")}</button>)}</div>}
     <div className="floor-filters" role="group" aria-label="Filter floor plan">
     <button aria-pressed={!active} onClick={()=>setFilter(null)}>All Floors</button>
     {floors.map(floor=><button key={floor} aria-pressed={active===floor} onClick={()=>setFilter(floor)}>{floor}</button>)}
-    </div>{active && <FloorSummary label={active} zones={blockZones.filter(z=>z.floor_code===active)}/>}<div className="plan-scroll"><svg className="floor-plan custom-plan" viewBox={`0 0 714 ${height}`} aria-label="Facility floor plan">
+    </div>{active && <FloorSummary label={active} zones={blockZones.filter(z=>z.floor_code===active)}/>}<div className="plan-scroll" ref={container}>
+    <svg className="floor-plan custom-plan" viewBox={`0 0 ${width} ${height}`} aria-label="Facility floor plan">
       <defs><pattern id="facility-grid" width="14" height="14" patternUnits="userSpaceOnUse"><path d="M14 0H0V14" fill="none" stroke="#dce6df"/></pattern></defs>
-      <rect width="714" height={height} fill="url(#facility-grid)"/>
-      <rect x="15" y="32" width="684" height={height-46} fill="#fcfdf9" stroke="#99aaa4" strokeWidth="2"/>
-      <text x="655" y="23" className="svg-note">N &uarr;</text>
-      {rooms.map((room,index)=>{
-        const row=Math.floor(index/columns);
-        const width=660/columns;
-        const x=27+index%columns*width, y=42+row*150;
+      <rect width={width} height={height} fill="url(#facility-grid)"/>
+      <path d={wall} fill="#fcfdf9" stroke="#899f96" strokeWidth="2.5"/>
+      <text x="22" y="23" className="svg-note">{shorten((block ?? "").replace(/[-_]/g," ").toUpperCase(),35)}</text>
+      <text x={width-52} y="23" className="svg-note">N &uarr;</text>
+      {plan.some(r=>r.door==="right") && <text x="40" y={setback-14} className="svg-note">SERVICE WING</text>}
+      {plan.some(r=>r.door==="left") && <text x={width-wingWidth} y={setback-14} className="svg-note">ROOF WING</text>}
+      {core>0 && <g transform={`translate(${width-20-core} 76)`} fill="none" stroke="#9bafa4" aria-hidden="true">
+        <rect x="6" y="6" width={core-12} height="126"/>
+        {Array.from({length:11},(_,i)=><path key={i} d={`M6 ${14+i*10}h${core-12}`}/>)}
+        <path d={`M${core/2} 124V26l-6 9m6 -9l6 9`} stroke="#57716a" strokeWidth="2"/>
+      </g>}
+      {passages.map(({x,y,w,label})=><g key={y} transform={`translate(${x} ${y})`}>
+        <path d={`M0 -4H${w}M0 4H${w}`} stroke="#b6c8be" strokeWidth="1.5" strokeDasharray="6 5"/>
+        <rect x={w/2-68} y="-10" width="136" height="20" fill="#fcfdf9"/>
+        <text x={w/2} y="3" textAnchor="middle" className="svg-note">{label}</text>
+      </g>)}
+      {plan.map(({zone:room,x,y,w,h,door})=>{
         const location=room.building_code+" / "+room.floor_code;
+        const swing = door==="left" ? `translate(${x} ${y+h-6}) rotate(-90)`
+          : door==="right" ? `translate(${x+w} ${y+h-25}) rotate(90)`
+          : `translate(${x+w-52} ${door==="top" ? y : y+h}) scale(1 ${door==="top" ? 1 : -1})`;
         return <g key={room.id} aria-label={location}>
-          <text x={x+4} y={y+13} className="svg-note"><title>{location}</title>{location.length>26?location.slice(0,25)+"…":location}</text>
-          <PlanRoom zone={room} fallbackId={room.id} elementId={"room-"+room.id} label={room.label.slice(0,23)} fullLabel={room.label}
-            hidden={Boolean(active && active!==room.floor_code)} xy={[x,y+20,width-8,116]} selected={selected} now={now} onSelect={onSelect}/>
-          <path pointerEvents="none" d={`M${x+width-46} ${y+136}v-16a16 16 0 0 1 16 16`} fill="none" stroke="#9aae9e"/>
-          <path d={`M${x} ${y+143}h${width}`} stroke="#b9c8bd" strokeDasharray="5 4"/>
+          <PlanRoom zone={room} fallbackId={room.id} elementId={"room-"+room.id}
+            label={shorten(room.label,Math.floor((w-24)/8.5))} fullLabel={room.label}
+            hidden={Boolean(active && active!==room.floor_code)} xy={[x,y,w,h]} selected={selected} now={now} onSelect={onSelect}/>
+          <g pointerEvents="none" aria-hidden="true">
+            <text x={x+44} y={y+27} className="svg-note">{shorten(room.floor_code.replace(/[-_]/g," "),Math.floor((w-80)/7))}</text>
+            <path transform={swing} d="M0 0V19A19 19 0 0 0 19 0" fill="none" stroke="#81988b" strokeWidth="1.4"/>
+          </g>
         </g>;
       })}
     </svg></div></>;

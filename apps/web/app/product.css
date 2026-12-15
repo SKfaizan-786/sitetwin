@@ -184,7 +184,7 @@
 .setup-panel {padding:clamp(1.25rem,4vw,2.25rem);}
 .setup-panel {max-width:48rem;}
 .setup-panel fieldset {display:grid;gap:1rem;}
-.setup-panel>.button-row,.setup-panel>[role] {margin-top:1.2rem;}
+.setup-panel>.button-row {margin-top:1.2rem;}
 .account-profile small {display:block;color:#c4d5c9;}
 .plan-group {margin:.9rem 0;}
 .plan-group h3 {font-size:.9rem;margin-bottom:.4rem;overflow-wrap:anywhere;}
@@ -277,7 +277,9 @@ button.quick-step:hover {background:#e3eddd;}
 .resolution-box .button-primary {background:#1e3f32;color:white;}
 @media(prefers-reduced-motion:no-preference){.triage-steps .step-active {background:linear-gradient(110deg,#edf4e9 35%,#faf9f5 50%,#edf4e9 65%);background-size:220% 100%;animation:triage-shimmer 2s linear infinite;}@keyframes triage-shimmer{to{background-position:-220% 0;}}}
 @media(prefers-reduced-motion:no-preference){.resolution-box{animation:resolve-highlight .55s ease-out;}@keyframes resolve-highlight{from{box-shadow:0 0 0 4px #1e3f3233;}}}
-.triage-steps .step-review {color:#785015;background:#fff3d9;}
+.triage-steps.triage-review {display:flex;align-items:flex-start;gap:.65rem;background:var(--field);color:#305440;}
+.triage-review > svg {flex:none;margin-top:.2rem;}
+.triage-review p {margin-top:.25rem;color:var(--muted);}
 
 .technician-rail {display:grid;align-content:start;gap:.85rem;min-width:0;}
 .shift-summary {background:#faf9f5;color:#1e3f32;}
@@ -341,14 +343,20 @@ button.quick-step:hover {background:#e3eddd;}
 .zone-floor {margin:.7rem 0;}
 .zone-floor ul {display:grid;gap:.35rem;margin-top:.35rem;}
 .zone-floor li {display:flex;gap:.6rem;align-items:center;}
-.member-scroll {max-height:clamp(10rem,100dvh - 35.5rem,24rem);overflow-y:auto;scrollbar-gutter:stable;padding-right:.375rem;}
-.setup-columns.setup-team {grid-template-columns:minmax(0,1fr);gap:.85rem;}
-.roster {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.85rem;grid-column:1/-1;}
-.roster .row {flex-wrap:wrap;flex:1 1 19rem;}
-.setup-team .floor-filters {margin-top:0;}
-@media (min-width:1024px) {
-  .setup-columns.setup-team:has(.technician-editor) {grid-template-columns:repeat(2,minmax(0,1fr));}
-  .setup-team .team-directory {grid-row:2;grid-column:1;}
+.member-scroll {max-height:21rem;overflow-y:auto;scrollbar-gutter:stable;padding-right:.375rem;}
+.setup-columns.setup-team {grid-template-columns:minmax(0,1fr);gap:1rem;align-items:start;}
+.setup-team > .panel {min-width:0;}
+.roster,.technician-editor {display:grid;align-content:start;gap:1rem;overflow-wrap:anywhere;}
+.roster .row {flex-wrap:wrap;gap:.6rem;}
+.roster .join-code {border-top:1px solid var(--edge);padding-top:.9rem;font-size:.88rem;}
+.roster .join-code code {min-width:0;}
+.setup-team .intake-form {border-top:1px solid var(--edge);padding-top:1rem;}
+.setup-team .intake-form h2,.team-directory h2 {font-size:1rem;}
+@media (min-width:768px) {
+  .setup-columns.setup-team {grid-template-columns:1.1fr 1fr;}
+  .setup-team .team-directory {grid-area:1/1;}
+  .setup-team .technician-editor {grid-area:1/2;}
+  .member-scroll {max-height:23rem;}
 }
 .setup-team .member-scroll li {border-color:#e9ece7;}
 .setup-team .intake-form fieldset {gap:.65rem;}

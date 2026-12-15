@@ -24,7 +24,7 @@ function code(label:string) {
   return label.trim().replace(/\s+/g,"-");
 }
 
-export function FacilitySetup({onTwin,slug}:{slug?:string;onTwin:()=>void}) {
+export function FacilitySetup({onBusyChange,slug}:{slug?:string;onBusyChange?:(busy:boolean)=>void}) {
   const [step,setStep] = useState<"zones"|"technicians">("zones");
   const [invitation,setInvitation]=useState<{email:string;text:string}|null>(null);
   const [copyOnly,setCopyOnly]=useState(false);
@@ -58,7 +58,7 @@ export function FacilitySetup({onTwin,slug}:{slug?:string;onTwin:()=>void}) {
     const fields=Object.fromEntries(new FormData(form));
     const zone=step==="zones";
     const body=zone?{building_code:code(location[0]),floor_code:code(location[1]),zone_code:code(location[2]),label:location[2].trim()}:fields;
-    setBusy(true);setFailure("");setFeedback("");
+    setBusy(true);onBusyChange?.(true);setFailure("");setFeedback("");
     try {
       await api("facility/"+step,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
       setFeedback(zone ? "Added "+location.join(" / ")+".":"Added "+fields.name+". The technician can now sign in.");
@@ -72,13 +72,14 @@ export function FacilitySetup({onTwin,slug}:{slug?:string;onTwin:()=>void}) {
         setAddingTechnician(false);
         form.reset();setRevision(value=>value+1);}
     } catch(err) {setFailure(err instanceof Error?err.message:"Could not save. Please retry.");}
-    finally {setBusy(false);}
+    finally {setBusy(false);onBusyChange?.(false);}
   }
   return <section className="setup-panel"><div className="floor-filters" aria-label="Setup steps">
     <button disabled={busy} aria-pressed={step==="zones"} onClick={()=>go("zones")}>1 · Locations</button>
     <button disabled={busy} aria-pressed={step==="technicians"} onClick={()=>go("technicians")}>2 · Team &amp; Roster</button></div>
     <div className={step==="zones" ? "setup-columns setup-locations" : "setup-columns setup-team"}>
-    {step==="technicians" && <header className="panel roster">
+    <section className="panel technician-editor">
+    {step==="technicians" && <header className="roster">
       <div className="row"><h2>Team &amp; Roster</h2>
         <Button variant="outline" disabled={busy} aria-expanded={addingTechnician}
           onClick={()=>{setInvitation(null);setAddingTechnician(!addingTechnician);}}>
@@ -87,7 +88,6 @@ export function FacilitySetup({onTwin,slug}:{slug?:string;onTwin:()=>void}) {
       </div>
       {slug && <p className="join-code">Facility Join Code <code>{slug}</code> <Button variant="outline" onClick={async()=>{try{await navigator.clipboard.writeText(slug);setFeedback("Join code copied.");}catch{setFailure("Select the join code and copy it manually.");}}}>Copy</Button></p>}
     </header>}
-    {(step==="zones" || addingTechnician || invitation) && <section className="panel technician-editor">
     {invitation && <div className="signin-share"><strong>Sign-in details for {invitation.email}</strong>
       <div className="button-row"><Button variant="outline" onClick={()=>shareSignIn("copy")}>
         <Copy size={15}/>Copy sign-in details</Button>
@@ -107,10 +107,9 @@ export function FacilitySetup({onTwin,slug}:{slug?:string;onTwin:()=>void}) {
       <label>Trade<SelectField label="Trade" name="trade">{Object.entries(tradeLabels).map(([value,label])=><option key={value} value={value}>{label}</option>)}</SelectField></label>
       <PasswordField label="Initial password" name="password"/></>}
       <div className="button-row"><Button type="submit">{step==="zones"?"Add zone":"Create technician account"}</Button>{step==="zones" && location.some(Boolean) && <Button variant="ghost" onClick={()=>setLocation(["","",""])}>Clear</Button>}</div></fieldset></form>}
-    </section>}{step==="zones" ? <ConfiguredZones revision={revision}/> : <TeamDirectory key={revision}/>}</div>
     {feedback && <p role="status">{feedback}</p>}{failure && <p className="error" role="alert">{failure}</p>}
-    <div className="button-row setup-actions">{step==="zones" && <Button disabled={busy} onClick={()=>go("technicians")}>Continue to technicians</Button>}
-      <Button disabled={busy} variant="outline" onClick={onTwin}>View Digital Twin</Button></div>
+    </section>{step==="zones" ? <ConfiguredZones revision={revision}/> : <TeamDirectory key={revision}/>}</div>
+    {step==="zones" && <div className="button-row setup-actions"><Button disabled={busy} onClick={()=>go("technicians")}>Continue to technicians</Button></div>}
   </section>;
 }
 
@@ -137,6 +136,7 @@ function TeamDirectory() {
     return ()=>{controller.abort();clearTimeout(timer);};
   },[]);
   return <div className="panel team-directory">
+    <h2>Member directory</h2>
     {failed && <p role="alert">Could not refresh the directory. Retrying shortly.</p>}
     {members ? <><div className="floor-filters" role="group" aria-label="Member directory">
       <button aria-pressed={technicians} onClick={()=>showTechnicians(true)}>Technicians ({members.technicians.length})</button>
