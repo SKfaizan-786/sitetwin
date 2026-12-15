@@ -80,13 +80,13 @@ export function FacilitySetup({onBusyChange,slug}:{slug?:string;onBusyChange?:(b
     <div className={step==="zones" ? "setup-columns setup-locations" : "setup-columns setup-team"}>
     <section className="panel technician-editor">
     {step==="technicians" && <header className="roster">
-      <div className="row"><h2>Team &amp; Roster</h2>
+      <div className="row"><h2>{slug ? "Facility join code" : "Technician accounts"}</h2>
         <Button variant="outline" disabled={busy} aria-expanded={addingTechnician}
           onClick={()=>{setInvitation(null);setAddingTechnician(!addingTechnician);}}>
           {addingTechnician ? "Cancel" : "+ Add technician"}
         </Button>
       </div>
-      {slug && <p className="join-code">Facility Join Code <code>{slug}</code> <Button variant="outline" onClick={async()=>{try{await navigator.clipboard.writeText(slug);setFeedback("Join code copied.");}catch{setFailure("Select the join code and copy it manually.");}}}>Copy</Button></p>}
+      {slug && <div className="join-code"><code>{slug}</code> <Button variant="outline" onClick={async()=>{try{await navigator.clipboard.writeText(slug);setFeedback("Join code copied.");}catch{setFailure("Select the join code and copy it manually.");}}}><Copy size={15} aria-hidden="true"/>Copy</Button></div>}
     </header>}
     {invitation && <div className="signin-share"><strong>Sign-in details for {invitation.email}</strong>
       <div className="button-row"><Button variant="outline" onClick={()=>shareSignIn("copy")}>
@@ -100,12 +100,12 @@ export function FacilitySetup({onBusyChange,slug}:{slug?:string;onBusyChange?:(b
       <div className="button-row">{Object.entries(templates).map(([name,values])=>{
         const selected=values.every((value,i)=>value===location[i]);
         return <Button key={name} variant="outline" aria-pressed={selected} onClick={()=>setLocation(selected?["","",""]:[...values])}>{name}</Button>;})}</div>
-      {["Block or tower","Floor","Zone name"].map((label,i)=><label key={label}>{label}<input required maxLength={80} pattern="[A-Za-z0-9_ \-]*[A-Za-z0-9_][A-Za-z0-9_ \-]*" title="Use letters, numbers, spaces, underscores, or hyphens" value={location[i]} onChange={e=>setLocation(location.map((v,n)=>n===i?e.target.value:v))}/></label>)}</>:
+      {["Block or tower","Floor","Zone name"].map((label,i)=><label key={label}>{label}<input required placeholder={["e.g. Tower A","e.g. Basement",/terrace|roof/i.test(location[1]) ? "e.g. Overhead Water Tank" : "e.g. Main Electrical Panel"][i]} maxLength={80} pattern="[A-Za-z0-9_ \-]*[A-Za-z0-9_][A-Za-z0-9_ \-]*" title="Use letters, numbers, spaces, underscores, or hyphens" value={location[i]} onChange={e=>setLocation(location.map((v,n)=>n===i?e.target.value:v))}/></label>)}</>:
       <><p>This account receives jobs for its trade across the facility.</p>
-      <label>Name<input required name="name" maxLength={160}/></label>
-      <label>Email<input required type="email" name="email"/></label>
+      <label>Name<input required name="name" placeholder="Full name of technician" maxLength={160}/></label>
+      <label>Email<input required type="email" name="email" placeholder="technician@facility.com"/></label>
       <label>Trade<SelectField label="Trade" name="trade">{Object.entries(tradeLabels).map(([value,label])=><option key={value} value={value}>{label}</option>)}</SelectField></label>
-      <PasswordField label="Initial password" name="password"/></>}
+      <PasswordField label="Initial password" name="password" placeholder="Create a temporary password"/></>}
       <div className="button-row"><Button type="submit">{step==="zones"?"Add zone":"Create technician account"}</Button>{step==="zones" && location.some(Boolean) && <Button variant="ghost" onClick={()=>setLocation(["","",""])}>Clear</Button>}</div></fieldset></form>}
     {feedback && <p role="status">{feedback}</p>}{failure && <p className="error" role="alert">{failure}</p>}
     </section>{step==="zones" ? <ConfiguredZones revision={revision}/> : <TeamDirectory key={revision}/>}</div>

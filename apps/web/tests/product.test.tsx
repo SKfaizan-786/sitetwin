@@ -250,7 +250,7 @@ it("posts a starter zone and technician to the facility APIs",async()=>{
   fireEvent.click(screen.getByRole("button",{name:"Continue to technicians"}));
   await screen.findByText("Technicians (0)");
   const add = screen.getByRole("button",{name:"+ Add technician"});
-  expect(add.closest("header")?.textContent).toContain("Team & Roster");
+  expect(add.closest("header")?.textContent).toContain("Technician accounts");
   fireEvent.click(add);
   enter("Name","Synthetic Technician");enter("Email","tech@example.com");choose("Trade","HVAC Technician");
   fireEvent.change(screen.getByLabelText(/Initial password/),{target:{value:"synthetic password"}});
@@ -274,7 +274,7 @@ it("posts a starter zone and technician to the facility APIs",async()=>{
   Reflect.deleteProperty(navigator,"share");
 });
 
-it.each([1,3,8,13])("keeps %i zones within the blueprint without overlapping",count=>{
+it.each([1,3,8,9,13])("keeps %i zones within the blueprint without overlapping",count=>{
   const zones=Array.from({length:count},(_,i)=>({...zoneSeeds[0],id:String(i),building_code:"Tower-A",
     floor_code:["Ground","Basement","Roof"][i] ?? "Level-"+i}));
   const {container}=render(<CustomPlan zones={zones} selected={null} offset={0} onSelect={()=>{}}/>);
@@ -282,6 +282,12 @@ it.each([1,3,8,13])("keeps %i zones within the blueprint without overlapping",co
   const rooms=Array.from(container.querySelectorAll(".room-outline"),room=>
     ["x","y","width","height"].map(key=>Number(room.getAttribute(key))));
   expect(rooms).toHaveLength(count);
+  if(count>8){
+    fireEvent.click(screen.getByRole("button",{name:"Roof"}));
+    expect(container.querySelectorAll(".room-filtered")).toHaveLength(count-1);
+    fireEvent.click(screen.getByRole("button",{name:"All Floors"}));
+    expect(container.querySelectorAll(".room-filtered")).toHaveLength(0);
+  }
   expect(screen.getAllByText("COMMON CORRIDOR").length).toBeGreaterThan(0);
   if(count>1){
     expect(screen.getByText("SERVICE WING")).toBeTruthy();

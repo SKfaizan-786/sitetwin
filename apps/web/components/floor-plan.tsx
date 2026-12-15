@@ -1,6 +1,6 @@
 "use client";
 
-import { Building2, Droplets, Wind, Zap } from "lucide-react";
+import { Building2, ChevronDown, ChevronLeft, ChevronRight, Droplets, Wind, Zap } from "lucide-react";
 import {useEffect, useRef, useState} from "react";
 import { statusLabels, zoneSeeds } from "@/lib/zones";
 import type { Incident, Zone } from "@/lib/contracts";
@@ -155,6 +155,72 @@ function blueprint(zones:Zone[], compact:boolean) {
   return {width,height:y+20,wall,rooms,passages,core,setback,wingWidth};
 }
 
+function FloorTabs({floors, active, onChange}: {
+  floors:string[]; active:string|null; onChange:(floor:string|null)=>void;
+}) {
+  const rail=useRef<HTMLDivElement>(null);
+  const viewport=useRef<HTMLDivElement>(null);
+  const [overflow,setOverflow]=useState(false);
+  const [edges,setEdges]=useState({start:true,end:true});
+
+  function updateEdges() {
+    const el=viewport.current!;
+    const start=el.scrollLeft<=1;
+    const end=el.scrollLeft+el.clientWidth>=el.scrollWidth-1;
+    setEdges(prev=>prev.start===start && prev.end===end ? prev : {start,end});
+  }
+
+  useEffect(()=>{
+    const el=viewport.current!;
+    const space=rail.current!;
+    const strip=el.firstElementChild!;
+    function measure() {
+      // Compare with the entire rail so controls cannot keep themselves visible.
+      setOverflow(strip.scrollWidth>space.clientWidth+1);
+      updateEdges();
+    }
+    measure();
+    if(typeof ResizeObserver==="undefined") return;
+    const observer=new ResizeObserver(measure);
+    [space,el,strip].forEach(node=>observer.observe(node));
+    return ()=>observer.disconnect();
+  },[]);
+
+  function select(floor:string|null) {
+    onChange(floor);
+    const el=viewport.current!;
+    const tab=floor && el.querySelectorAll("button")[floors.indexOf(floor)];
+    if (overflow) el.scrollTo({left:tab ? tab.offsetLeft+(tab.offsetWidth-el.clientWidth)/2 : 0});
+  }
+
+  function slide(direction:number) {
+    const el=viewport.current!;
+    el.scrollBy({left:direction*el.clientWidth*.8});
+  }
+
+  return <div className="floor-filters floor-tabs" role="group" aria-label="Filter floor plan">
+    <button aria-pressed={!active} onClick={()=>select(null)}>All Floors</button>
+    <div className="floor-rail" ref={rail}>
+      {overflow && <button className="floor-arrow" aria-label="Previous floors" disabled={edges.start}
+        onClick={()=>slide(-1)}><ChevronLeft size={17}/></button>}
+      <div className="floor-viewport" ref={viewport} onScroll={updateEdges}>
+        <div className="floor-strip">
+          {floors.map(floor=><button key={floor} aria-pressed={active===floor} onClick={()=>select(floor)}>{floor}</button>)}
+        </div>
+      </div>
+      {overflow && <button className="floor-arrow" aria-label="Next floors" disabled={edges.end}
+        onClick={()=>slide(1)}><ChevronRight size={17}/></button>}
+      {overflow && floors.length>12 && <div className="floor-jump">
+        <ChevronDown size={17} aria-hidden="true"/>
+        <select aria-label="Jump to floor" value={active ?? ""} onChange={e=>select(e.target.value || null)}>
+          <option value="">All Floors</option>
+          {floors.map(floor=><option key={floor} value={floor}>{floor}</option>)}
+        </select>
+      </div>}
+    </div>
+  </div>;
+}
+
 export function CustomPlan({zones, selected, offset, onSelect}:{
   zones:Zone[]; selected:string|null; offset:number; onSelect:(id:string)=>void;
 }) {
@@ -179,10 +245,8 @@ export function CustomPlan({zones, selected, offset, onSelect}:{
   const {width,height,wall,rooms:plan,passages,core,setback,wingWidth}=blueprint(rooms,compact);
   return <>{blocks.length>1 && <div className="block-tabs" role="group" aria-label="Choose block">
     {blocks.map(code=><button key={code} aria-pressed={block===code} onClick={()=>{setBlock(code);setFilter(null);}}>{code.replace(/[-_]/g," ")}</button>)}</div>}
-    <div className="floor-filters" role="group" aria-label="Filter floor plan">
-    <button aria-pressed={!active} onClick={()=>setFilter(null)}>All Floors</button>
-    {floors.map(floor=><button key={floor} aria-pressed={active===floor} onClick={()=>setFilter(floor)}>{floor}</button>)}
-    </div>{active && <FloorSummary label={active} zones={blockZones.filter(z=>z.floor_code===active)}/>}<div className="plan-scroll" ref={container}>
+    <FloorTabs key={block} floors={floors} active={active} onChange={setFilter}/>
+    {active && <FloorSummary label={active} zones={blockZones.filter(z=>z.floor_code===active)}/>}<div className="plan-scroll" ref={container}>
     <svg className="floor-plan custom-plan" viewBox={`0 0 ${width} ${height}`} aria-label="Facility floor plan">
       <defs><pattern id="facility-grid" width="14" height="14" patternUnits="userSpaceOnUse"><path d="M14 0H0V14" fill="none" stroke="#dce6df"/></pattern></defs>
       <rect width={width} height={height} fill="url(#facility-grid)"/>
