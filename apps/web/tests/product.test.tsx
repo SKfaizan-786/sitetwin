@@ -2,6 +2,7 @@ import { choose } from "./select-helper";
 import { Workspace } from "@/components/workspace";
 import { zoneDomain } from "@/components/floor-plan";
 import JudgesPage from "@/app/judges/page";
+import WorkspacePage from "@/app/workspace/page";
 import {act,cleanup,fireEvent,render,screen,waitFor,within} from "@testing-library/react";
 import {QRCodeSVG} from "qrcode.react";
 import {afterEach,beforeEach,expect,it,vi} from "vitest";
@@ -20,7 +21,11 @@ import type {Incident} from "@/lib/contracts";
 
 const router=vi.hoisted(()=>({push:vi.fn(),replace:vi.fn(),refresh:vi.fn()}));
 vi.mock("next/navigation",()=>({useRouter:()=>router}));
-vi.mock("@/lib/session",()=>({preferredDemoRole:()=>"manager"}));
+const demoSession = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/session",()=>({
+  preferredDemoRole:()=>"manager", currentDemo:demoSession, currentAccount:async()=>null,
+  demoTrades:()=>[], availableRoles:()=>["manager","guard","resident"],
+}));
 const fetcher=vi.fn<typeof fetch>();
 beforeEach(()=>{vi.clearAllMocks();fetcher.mockReset().mockImplementation(async url=>Response.json(String(url).endsWith("/locations")?[]:{}));vi.stubGlobal("fetch",fetcher);});
 afterEach(()=>{cleanup();vi.unstubAllGlobals();});
@@ -29,7 +34,7 @@ function enter(label:string,value:string) {fireEvent.change(screen.getByLabelTex
 it("updates the mobile tabs after switching demo roles in Menu", async () => {
   render(<Workspace initialRole="resident" available={["resident", "technician"]}/>);
   const nav = within(screen.getByRole("navigation", {name: "Workspace navigation"}));
-  expect(nav.getAllByRole("button").map(button => button.getAttribute("aria-label"))).toEqual(["Report Incident"]);
+  expect(nav.getAllByRole("button").map(button => button.getAttribute("aria-label"))).toEqual(["Report Incident", "My Reports"]);
   fireEvent.click(screen.getByRole("button", {name: "Menu"}));
   const menu = within(screen.getByRole("dialog", {name: "Menu"}));
   expect(menu.getByRole("button", {name: "Mobile app"})).toBeTruthy();
@@ -135,6 +140,9 @@ it("opens setup after registering the facility",async()=>{
   expect(document.querySelectorAll("input[required]")).toHaveLength(4);
   expect(screen.getByText(/Add an address label/).closest("details")?.open).toBe(false);
   expect(screen.getByPlaceholderText("e.g., Block A, Salt Lake, Kolkata")).toBeTruthy();
+  expect(screen.getByPlaceholderText("Your full name")).toBeTruthy();
+  expect(screen.getByPlaceholderText("e.g. Sunrise Residency")).toBeTruthy();
+  expect(screen.getByPlaceholderText("At least 12 characters")).toBeTruthy();
   const preview = screen.getByText(/^west-complex-[0-9a-f]{8}$/).textContent;
   enter("Work email","manager@example.com");
   fireEvent.change(screen.getByLabelText(/Password/),{target:{value:"synthetic password"}});
@@ -146,11 +154,20 @@ it("opens setup after registering the facility",async()=>{
 it("links password recovery from the login form and submits a generic reset request",async()=>{
   const login = render(await Login({searchParams:Promise.resolve({})}));
   const link = screen.getByRole("link", {name:"Forgot password?"});
+  expect(screen.getByPlaceholderText("you@facility.com")).toBeTruthy();
+  expect(screen.getByPlaceholderText("Your password")).toBeTruthy();
   expect(link.getAttribute("href")).toBe("/forgot-password");
   expect(link.parentElement?.contains(screen.getByText("Password", {selector:"label"}))).toBe(true);
   login.unmount();
 
   render(<ForgotPassword/>);
+  const email = screen.getByPlaceholderText("you@facility.com");
+  expect(email.closest("form")?.noValidate).toBe(true);
+  enter("Email", "invalid");
+  fireEvent.click(screen.getByRole("button", {name:"Send reset link"}));
+  expect(screen.getByRole("alert").textContent).toBe("Enter a valid email address.");
+  expect(document.activeElement).toBe(email);
+  expect(fetcher).not.toHaveBeenCalled();
   expect(screen.getByRole("heading", {name:"Forgot your password?"}).closest("main")?.classList.contains("auth-shell")).toBe(true);
   enter("Email", "manager@example.com");
   fireEvent.click(screen.getByRole("button", {name:"Send reset link"}));
@@ -232,8 +249,9 @@ it("posts a starter zone and technician to the facility APIs",async()=>{
   expect(JSON.parse(String(fetcher.mock.calls[1][1]?.body))).toEqual({building_code:"Tower-A",floor_code:"2",zone_code:"Electrical-Shaft",label:"Electrical Shaft"});
   fireEvent.click(screen.getByRole("button",{name:"Continue to technicians"}));
   await screen.findByText("Technicians (0)");
-  expect(screen.getByRole("heading",{name:"Quick-add a technician"})).toBeTruthy();
-  fireEvent.click(screen.getByRole("button",{name:"+ Add technician manually"}));
+  const add = screen.getByRole("button",{name:"+ Add technician"});
+  expect(add.closest("header")?.textContent).toContain("Team & Roster");
+  fireEvent.click(add);
   enter("Name","Synthetic Technician");enter("Email","tech@example.com");choose("Trade","HVAC Technician");
   fireEvent.change(screen.getByLabelText(/Initial password/),{target:{value:"synthetic password"}});
   fireEvent.click(screen.getByRole("button",{name:"Create technician account"}));
@@ -294,8 +312,35 @@ it("shows the join code helper and validates required fields inline", () => {
   const join = screen.getByRole("button", {name: "Join facility"});
   expect(join.closest("form")?.noValidate).toBe(true);
   fireEvent.click(join);
-  expect(screen.getByRole("alert").textContent).toBe("Facility Join Code is required.");
+  expect(screen.getByText("Facility Join Code is required.")).toBeTruthy();
+  expect(screen.getAllByRole("alert")).toHaveLength(3);
   expect(fetcher).not.toHaveBeenCalled();
+});
+
+it.each([false,true])("links all auth field errors and clears corrected fields (register %s)", register => {
+  render(<AccountForm register={register}/>);
+  fireEvent.click(screen.getByRole("button",{name:register?"Create Your Facility Account":"Sign In"}));
+  const invalid = document.querySelectorAll('input[aria-invalid="true"]');
+  expect(invalid).toHaveLength(register ? 4 : 2);
+  expect(document.activeElement).toBe(invalid[0]);
+  invalid.forEach(input => expect(document.getElementById(input.getAttribute("aria-describedby")!)?.textContent).toMatch(/required/));
+  enter(register?"Work email":"Email", "invalid");
+  expect(screen.getByText("Enter a valid email address.")).toBeTruthy();
+  enter(register?"Work email":"Email", "member@example.test");
+  expect(screen.queryByText("Enter a valid email address.")).toBeNull();
+  expect(screen.getByText("Password is required.")).toBeTruthy();
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
+it.each(["Resident","Guard"])("switches a demo manager to %s with reporter navigation only", async label => {
+  fetcher.mockImplementation(async url => String(url).endsWith("/api/session") ? Response.json({}) : new Response(null,{status:403}));
+  render(<Workspace initialRole="manager" available={["manager","resident","guard","technician"]} trades={["Electrical","Plumbing","HVAC","Civil"]}/>);
+  choose("Demo role",label);
+  await screen.findByRole("heading",{name:"Report an Incident"});
+  const nav = within(screen.getByRole("navigation"));
+  expect(nav.getAllByRole("button").map(b=>b.getAttribute("aria-label"))).toEqual(["Report Incident","My Reports"]);
+  fireEvent.click(nav.getByRole("button",{name:"My Reports"}));
+  expect(await screen.findByText("No reports submitted yet.")).toBeTruthy();
 });
 
 it.each(["resident","technician"])("joins an existing facility as a %s",async role=>{
@@ -351,11 +396,37 @@ it("offers the judge quickstart, lifecycle, evidence and demo",async()=>{
   expect(screen.getByRole("heading",{name:"Judge Quickstart"})).toBeTruthy();
   expect(screen.getByText("08")).toBeTruthy();
   expect(screen.getByText("Automate")).toBeTruthy();
+  expect(screen.getByText("Run CI, auto-deploy to AWS EC2, and schedule 15-min SLA sweeps.")).toBeTruthy();
   for (const file of ["README.md","CODEX_EVIDENCE.md"]) {
     expect(screen.getByRole("link",{name:file}).getAttribute("href")).toMatch(file);
   }
   fireEvent.click(screen.getByRole("button",{name:"Try the demo"}));
   await waitFor(()=>expect(router.push).toHaveBeenCalledWith("/workspace"));
+});
+
+it.each([
+  ["Open demo", "/workspace"],
+  ["Open Report Incident", "/workspace?view=intake"],
+  ["View Agent & MCP Trace", "/workspace?view=trace"],
+])("launches the manager demo for %s", async (name, path) => {
+  render(<JudgesPage/>);
+  fireEvent.click(screen.getByRole("button", {name}));
+  await waitFor(() => expect(router.push).toHaveBeenCalledWith(path));
+  expect(fetcher).toHaveBeenCalledWith("/api/session", expect.objectContaining({body: JSON.stringify({role:"manager"})}));
+});
+
+it.each([
+  ["manager", "intake", "Report an Incident"],
+  ["manager", "setup", "Digital Twin"],
+  ["guard", "trace", "Report an Incident"],
+  ["resident", "trace", "Report an Incident"],
+])("routes a demo %s requesting %s to an allowed workspace", async (role, view, title) => {
+  demoSession.mockResolvedValueOnce({role});
+  fetcher.mockImplementation(async () => new Response(null, {status:403}));
+  render(await WorkspacePage({searchParams: Promise.resolve({view})}));
+  expect(screen.getByRole("heading", {name:title})).toBeTruthy();
+  expect(screen.queryByRole("button", {name:"Facility Setup"})).toBeNull();
+  if (title === "Report an Incident") expect(fetcher).not.toHaveBeenCalled();
 });
 
 it("switches persona workflows by click and keyboard",()=>{

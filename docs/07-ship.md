@@ -104,6 +104,8 @@ For an update, back up PostgreSQL to a private location with `pg_dump` (and back
    | `WEB_DEMO_ENABLED` | `true` |
    | `WEB_DEMO_SESSION_SECRET` | An independent random secret of at least 32 characters |
    | `WEB_DEMO_MANAGER_TOKEN` | The dedicated Demo Building bearer from `API_AUTH_TOKENS` |
+   | `WEB_DEMO_RESIDENT_TOKEN`, `WEB_DEMO_GUARD_TOKEN` | Use distinct Demo Building bearers with roles `resident` and `guard` and separate subjects in the API mapping. |
+   | `WEB_DEMO_TECHNICIAN_ELECTRICAL_TOKEN`, `WEB_DEMO_TECHNICIAN_PLUMBING_TOKEN`, `WEB_DEMO_TECHNICIAN_HVAC_TOKEN`, `WEB_DEMO_TECHNICIAN_CIVIL_TOKEN` | Match each technician bearer to its seeded trade. Only configured roles appear in the switcher. |
 
 3. Open the custom HTTPS domain, sign in, and submit a fresh staged report. Vercel's native runtime uses a shared report rate-limit bucket per egress IP at the API. Keep test photo uploads small enough for Vercel's 4.5 MB request limit, including multipart overhead. The twin client reconnects when a Vercel streaming invocation reaches its duration limit. [Vercel Function limits](https://vercel.com/docs/functions/limitations)
 

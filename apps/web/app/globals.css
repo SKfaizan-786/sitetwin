@@ -131,7 +131,7 @@ progress { width: 100%; accent-color: #466b32; }
 .role-picker { display: grid; gap: .65rem; }
 .account-login { max-width: 28rem; margin-bottom: 1rem; }
 .account-login input { width: 100%; padding: .6rem; border: 1px solid currentColor; border-radius: .4rem; }
-.tech-orders { display: grid; grid-template-columns: minmax(0, .7fr) minmax(0, 1.3fr); align-items: start; gap: 1rem; }
+.tech-orders { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: .85rem; }
 .job-list { display: grid; gap: .5rem; }
 .job-list button[aria-pressed=true] { border-color: #79a780; background: #eef6eb; }
 
@@ -158,11 +158,15 @@ progress { width: 100%; accent-color: #466b32; }
 .incident-tabs { display: flex; gap: .5rem; border-bottom: 1px solid var(--edge); margin: .15rem 0 .25rem; }
 .incident-tabs button { padding: .58rem; border-bottom: 2px solid transparent; color: var(--muted); font-weight: 650; }
 .incident-tabs button[aria-selected=true] { border-color: #376847; color: #28563e; }
-.operation-sections { display: grid; gap: .65rem; }
+.operation-sections, .operation-body { display: grid; gap: .65rem; min-width: 0; }
+.operation-body { align-content: start; overflow-wrap: anywhere; }
 .incident-card { border: 1px solid var(--edge); border-radius: .65rem; background: #fff; padding: .75rem; display: grid; gap: .65rem; }
 .incident-card h3, .incident-card h4 { display: flex; align-items: center; gap: .4rem; }
 .incident-card h4 { font-size: .84rem; font-weight: 700; color: #38594c; margin-bottom: .23rem; }
 .incident-evidence, .diagnosis-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .6rem; align-items: start; }
+.photo-note { display: flex; align-items: center; gap: .35rem; font-size: .75rem; }
+.photo-note, .photo-note + .acoustic-signature { grid-column: 1/-1; }
+.photo-note svg { flex: none; }
 .incident-photo { display: block; width: 100%; max-height: 206px; object-fit: contain; border-radius: .45rem; background: #eef3ed; }
 .acoustic-signature { padding: .55rem; background: #eef4ee; border-radius: .45rem; font-size: .85rem; }
 .acoustic-metrics { display: flex; flex-wrap: wrap; gap: .25rem .75rem; margin-top: .35rem; }
@@ -195,7 +199,8 @@ progress { width: 100%; accent-color: #466b32; }
 @media (max-width: 1050px) { .dashboard-grid { grid-template-columns: 1fr; } }
 @media (max-width: 720px) {
   .metrics { grid-template-columns: repeat(2,minmax(0,1fr)); }
-  .tech-orders { grid-template-columns: 1fr; }
+  .incident-evidence:has(.incident-photo) { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+  .diagnosis-grid { grid-template-columns: minmax(0, 1fr); }
   .map-panel { padding: .75rem; overflow-x: auto; }
   .floor-plan { min-width: 420px; }
   .legend, .panel-heading { min-width: min(340px,100%); }

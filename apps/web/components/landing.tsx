@@ -59,9 +59,9 @@ const personas = [
     title: "Take an assigned repair into the field",
     body: "Open the work order, check the repair instructions and zone, and acknowledge the job.",
     src: "/images/Technician.png",
-    width: 1863,
-    height: 981,
-    alt: "Technician My Assigned Jobs view with Field Repair Brief",
+    width: 1000,
+    height: 726,
+    alt: "Assigned terrace water tank job with the field repair brief and Acknowledge button",
     cropClass: "persona-crop-drawer",
   },
 ];
@@ -86,7 +86,8 @@ function PersonaPreview() {
         <p>{persona.body}</p>
       </div>
       <div className="persona-visual">
-        <Image src={persona.src} width={persona.width} height={persona.height} className={"persona-img " + persona.cropClass} sizes="(max-width: 760px) 100vw, 520px" alt={persona.alt}/>
+        <Image src={persona.src} width={persona.width} height={persona.height} className={"persona-img " + persona.cropClass}
+          unoptimized={persona.cropClass === "persona-crop-drawer"} sizes="(max-width: 900px) 100vw, 540px" alt={persona.alt}/>
       </div>
     </article>
   </div>;
@@ -98,7 +99,7 @@ const workflow = [
   {icon: Layers3, title: "Dispatch and track", body: "The right technician is assigned automatically. Follow the repair and its response deadline on a live floorplan."},
 ];
 const telemetry = [
-  "Electrical arcing → technician assigned in 1.8s",
+  "Electrical arcing → technician assigned automatically",
   "Terrace tank overflow → SOP-PLUMB-01 cited",
   "HVAC compressor vibration → auto-dispatched",
   "Structural crack → SLA escalated",

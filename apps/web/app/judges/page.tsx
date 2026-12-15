@@ -41,7 +41,7 @@ const stages = [
   ["Review", "Track findings and add regression coverage for fixes."],
   ["Document", "Publish the walkthrough and service guides."],
   ["Ship", "Deploy and verify the production workflow."],
-  ["Automate", "Run CI and schedule an overdue-incident sweep."],
+  ["Automate", "Run CI, auto-deploy to AWS EC2, and schedule 15-min SLA sweeps."],
 ];
 
 const bottomLinks = [
@@ -91,7 +91,7 @@ export default function JudgesPage() {
           </div>
           <h2>Report a sample fault</h2>
           <p>Open Report Incident, pick a sample fault, confirm the zone and submit.</p>
-          <div className="step-cta"><JudgeDemo role={role} label="Open Report Incident" value="judge-step-2" className="button button-outline"/></div>
+          <div className="step-cta"><JudgeDemo role={role} view="intake" label="Open Report Incident" value="judge-step-2" className="button button-outline" showStatus/></div>
         </li>
         <li>
           <div className="step-top">
@@ -102,8 +102,8 @@ export default function JudgesPage() {
             <Image src="/images/inspect trace.png" width={766} height={747} sizes="(max-width: 900px) 100vw, 480px" alt="Work order drawer showing visual evidence, acoustic signature, and AI diagnosis"/>
           </div>
           <h2>Inspect the trace</h2>
-          <p>Open the incident on the floorplan. Inspect Agent &amp; MCP Trace for the cited procedure and dispatch outcome.</p>
-          <div className="step-cta"><JudgeDemo role={role} label="View Agent & MCP Trace" value="judge-step-3" className="button button-outline"/></div>
+          <p>Check the latest incident’s cited procedure and dispatch outcome in Agent &amp; MCP Trace.</p>
+          <div className="step-cta"><JudgeDemo role={role} view="trace" label="View Agent & MCP Trace" value="judge-step-3" className="button button-outline" showStatus/></div>
         </li>
       </ol>
       <div className="judge-stats" aria-label="Evaluation coverage">

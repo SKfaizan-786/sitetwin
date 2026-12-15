@@ -14,7 +14,7 @@ export function Wordmark({onClick}: {onClick?: MouseEventHandler<HTMLAnchorEleme
   return <Link className="wordmark" href="/" onClick={onClick}><BadgeIcon icon={Building2}/>SiteTwin</Link>;
 }
 
-export function useDemoEntry(role?: Role) {
+export function useDemoEntry(role?: Role, view?: "intake" | "trace") {
   const router = useRouter();
   const [opening, setOpening] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -27,7 +27,7 @@ export function useDemoEntry(role?: Role) {
         method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({role}),
       });
       if (!response.ok) throw new Error();
-      router.push("/workspace");
+      router.push(view ? "/workspace?view=" + view : "/workspace");
       router.refresh();
     } catch {
       setError("The demo could not open. Please try again.");
