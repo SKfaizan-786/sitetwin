@@ -1,5 +1,11 @@
 .public-shell {max-width:1280px; padding:0 clamp(1rem,5vw,4.25rem) 2.5rem;}
 .public-shell section[id], .public-shell footer[id] {scroll-margin-top:6.5rem;}
+.public-shell :is(#preview,#domains) {
+  /* Put the content just below the sticky nav, accounting for section padding. */
+  --section-inset:clamp(2.5rem,5vw,4rem);
+  padding-top:var(--section-inset);
+  scroll-margin-top:calc(6rem - var(--section-inset));
+}
 .how-it-works-block {scroll-margin-top:4.55rem;}
 .public-nav, .nav-actions, .public-nav nav, .wordmark, .badge-icon, .domain-list li, .simulation button, .story-copy li, .twin-preview {display:flex;align-items:center;}
 .public-nav {position:sticky;top:0;z-index:10;justify-content:space-between;gap:1rem;padding:.9rem 0;background:var(--field);border-bottom:1px solid #cbd6ca;}
@@ -84,6 +90,12 @@
 .persona-crop-phone {object-position:center top;}
 .persona-crop-floorplan {object-position:44% top;}
 .persona-crop-drawer {object-fit:contain;}
+@media (max-height:760px), (max-width:900px) {
+  .persona-preview {padding:.9rem;}
+  .persona-preview article {margin-top:.7rem;gap:.8rem;padding:.85rem;}
+  .persona-copy p {margin-top:0;line-height:1.45;}
+  .persona-visual {max-width:clamp(20rem,calc((100svh - 20rem) * 1.375),34rem);}
+}
 .mobile-app-section {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:1.5rem 2.5rem;padding:clamp(1.4rem,3vw,2.2rem);margin-bottom:1.5rem;border:1px solid var(--edge);border-radius:1rem;background:#fff;box-shadow:0 2px 6px #18292806;}
 .mobile-app-copy {display:grid;gap:.65rem;min-width:0;}
 .mobile-app-copy h2 {font-size:clamp(1.45rem,2.6vw,2rem);line-height:1.15;letter-spacing:-.04em;color:#182928;}
@@ -100,7 +112,8 @@
 .public-footer p,.public-footer a,.public-footer button {color:#e6efe2;}
 .public-footer .footer-privacy {color:#cfe0cd;margin-top:.25rem;}
 .public-footer p,.public-footer button,.public-footer a:not(.wordmark) {font-size:.9rem;}
-.footer-links a,.footer-links button {text-decoration:underline;text-underline-offset:.18em;}
+.footer-links :is(a,button) {text-decoration:none;text-underline-offset:.18em;}
+.footer-links :is(a,button):is(:hover,:focus-visible) {text-decoration:underline;}
 .footer-links a:hover,.footer-links button:hover,.footer-brand a:hover {color:#fff;}
 .footer-ctas {display:flex;flex-wrap:wrap;align-items:center;gap:.85rem 1.25rem;margin-top:.35rem;}
 .public-footer .cream-cta {background:#fff9e8;color:#1b382b;border:1px solid #fff9e8;font-weight:700;min-height:44px;padding:.6rem 1.25rem;}
@@ -159,13 +172,15 @@
   .workflow,.quickstart ol,.public-footer,.persona-preview article,.mobile-app-section {grid-template-columns:1fr;}
   .persona-preview [role=tab] {min-height:44px;display:inline-flex;align-items:center;}
   .mobile-app-copy .button-row {flex-direction:column;align-items:stretch;}
-  .mobile-app-copy .button-row .button {width:100%;min-height:44px;}
+  .mobile-app-copy .button-row .button {width:100%;min-height:44px;white-space:normal;text-align:center;padding-inline:.65rem;}
   .mobile-app-qr {justify-self:center;}
   .footer-groups {grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem;}
   .footer-ctas {flex-direction:column;align-items:stretch;gap:.65rem;}
   .public-footer .cream-cta {width:100%;}
   .public-footer .footer-account-link {justify-content:center;width:100%;min-height:44px;}
   .facility-use {padding:2.5rem 0;gap:1.5rem;}
+  .domain-list {gap:.4rem;margin-top:.85rem;}
+  .domain-list li {padding-inline:.25rem .5rem;font-size:.8rem;}
 }
 @media(max-width:640px){
   .landing-hero h1 {font-size:clamp(2.05rem,9vw,2.75rem);max-width:14ch;}
@@ -179,6 +194,12 @@
   .judges-page .public-nav .nav-actions {width:100%;justify-content:space-between;flex-wrap:wrap;gap:.4rem .6rem;}
   .judges-page .public-nav nav {flex-wrap:wrap;gap:.25rem;}
   .judges-page .public-nav nav a {min-height:44px;display:inline-flex;align-items:center;padding:.25rem .45rem;font-size:.84rem;}
+}
+@media(max-width:365px){
+  .public-nav {gap:.25rem;}
+  .public-nav .wordmark {gap:.3rem;font-size:1.05rem;}
+  .public-nav .button,.public-menu-trigger {padding-inline:.5rem;}
+  .public-menu-trigger {gap:.25rem;}
 }
 .job-page {max-width:56rem;}
 .setup-panel {padding:clamp(1.25rem,4vw,2.25rem);}
@@ -718,11 +739,12 @@ button.quick-step:hover {background:#e3eddd;}
 
 .product-preview {border-block-start:1px solid var(--edge);padding:clamp(2.5rem,5vw,4.25rem) 0;}
 .product-preview h2,.judges-page h1 {font-size:clamp(1.85rem,3.5vw,2.9rem);letter-spacing:-.05em;line-height:1.1;}
-.preview-pair {display:grid;grid-template-columns:minmax(9rem,1fr) minmax(0,3fr);gap:clamp(1rem,4vw,4rem);align-items:end;margin-top:2rem;}
+.preview-pair {display:grid;grid-template-columns:minmax(13rem,1fr) minmax(0,2.65fr);gap:clamp(1.25rem,4vw,3.5rem);align-items:end;margin-top:clamp(1.25rem,3.5svh,2rem);}
 .preview-pair figure {margin:0;text-align:center;}
 .preview-phone,.preview-desktop {min-width:0;width:100%;}
 .preview-frame {overflow:hidden;border:6px solid #253f34;border-radius:.9rem;background:#253f34;box-shadow:0 12px 30px #203c321a;}
-.preview-phone .preview-frame {max-width:13.5rem;width:100%;margin-inline:auto;border-radius:1.5rem;}
+.preview-phone .preview-frame {max-width:clamp(10rem,calc((100svh - 14rem) * .46),13.75rem);width:100%;margin-inline:auto;border-radius:1.5rem;}
+.preview-desktop .preview-frame {max-width:clamp(33rem,calc((100svh - 14rem) * 1.58),44rem);width:100%;margin-inline:auto;}
 .preview-frame img {display:block;width:100%;height:auto;object-fit:contain;}
 .preview-pair figcaption {margin-top:1rem;font-weight:650;font-size:.9rem;color:#244336;}
 .replay-button {padding:.45rem .9rem;min-height:44px;border-radius:2rem;background:#e2ecd8;color:#213f35;}
@@ -799,8 +821,11 @@ button.quick-step:hover {background:#e3eddd;}
   .arch-feedback-pill {justify-content:center;text-align:center;}
 }
 @media(max-width:800px){
-  .preview-pair {grid-template-columns:1fr;gap:2rem;}
-  .preview-phone .preview-frame {max-width:15rem;}
+  .preview-pair {grid-template-columns:1fr;gap:1rem;margin-top:1rem;}
+  .preview-pair figcaption {margin-top:.55rem;}
+  /* Allow for the desktop screenshot below the phone at its original aspect ratio. */
+  .preview-phone .preview-frame {max-width:clamp(8.5rem,calc((100svh - 17rem - min(57vw,32svh)) * .46),13.75rem);}
+  .preview-desktop .preview-frame {max-width:min(100%,50svh);}
 }
 @media(max-width:600px){
   .lifecycle-grid {grid-template-columns:1fr;}
