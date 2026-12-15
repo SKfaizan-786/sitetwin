@@ -6,10 +6,11 @@ import { Intake } from "@/components/intake";
 import { OrderActions, OrderDetail } from "@/components/orders";
 import { FloorPlan } from "@/components/floor-plan";
 import { TriageStepper } from "@/components/triage-progress";
-import { Twin } from "@/components/twin";
+import { activityTime, Twin } from "@/components/twin";
 import { acousticFeatures, captureAudio, captureGps } from "@/lib/audio";
 import type { Trace, WorkOrder } from "@/lib/contracts";
 import { allowed } from "@/lib/proxy-policy";
+import { useDemoReports } from "@/lib/demo-reports";
 import { parseFrame, useTwin } from "@/lib/twin-store";
 import { zoneSeeds } from "@/lib/zones";
 
@@ -349,6 +350,73 @@ describe("manager and technician actions", () => {
     expect(request.mock.calls.some(([url]) => String(url).includes("twin/"))).toBe(false);
   });
 
+  it.each(["resident", "guard"] as const)("tracks only the demo %s's submitted incidents across view changes", async role => {
+    useDemoReports.getState().clear();
+    const report = {incident_id: incidentId, status:"assigned", priority:"P1", evidence_revision:0};
+    request.mockImplementation(async url => String(url).endsWith("/reports") ? Response.json(report)
+      : Response.json({report: {...report, status:"resolved"}, finished:true}));
+    const view = render(<Workspace initialRole={role} available={[]}/>);
+    fireEvent.click(screen.getByRole("radio", {name:"Smoke at motor"}));
+    choose("Floor", "Basement");
+    choose("Zone", zone.label);
+    fireEvent.click(screen.getByRole("button", {name:"Submit report"}));
+    await screen.findByText("Report received");
+    fireEvent.click(screen.getByRole("button", {name:"My Reports"}));
+    const list = within(screen.getByRole("region", {name:"Your submitted incidents"}));
+    expect(await list.findByText("Resolved")).toBeTruthy();
+    expect(list.getByText(zone.label)).toBeTruthy();
+    expect(screen.queryByRole("button", {name:"Digital Twin"})).toBeNull();
+    expect(request).toHaveBeenCalledWith("/api/backend/incidents/" + incidentId + "/progress", expect.anything());
+    expect(request.mock.calls.some(([url]) => /twin\/|traces|work-orders/.test(String(url)))).toBe(false);
+    view.unmount();
+    render(<Workspace initialRole={role === "guard" ? "resident" : "guard"} available={[]}/>);
+    fireEvent.click(screen.getByRole("button", {name:"My Reports"}));
+    expect(await screen.findByText("No reports submitted yet.")).toBeTruthy();
+    useDemoReports.getState().clear();
+  });
+
+  it("shows one Resolved badge in a completed technician job and keeps manager actions private", async () => {
+    const resolved = {...order, status:"resolved", issued_at: order.reported_at, priority:"P2"};
+    request.mockImplementation(async url => Response.json(String(url).includes("work-orders?") ? [resolved] : {...resolved, grounded_sops:[]}));
+    render(<Workspace initialRole="technician" available={[]}/>);
+    await screen.findByText(/All caught up/);
+    fireEvent.click(screen.getByRole("button", {name:"Completed (1)"}));
+    const job = within(screen.getByRole("article", {name:"Selected job"}));
+    expect(await job.findByText(/Photo auto-purged/)).toBeTruthy();
+    expect(job.getAllByText("Resolved")).toHaveLength(1);
+    expect(job.queryByRole("button", {name:"Resolve"})).toBeNull();
+    expect(job.getByRole("link", {name:/Share via WhatsApp/})).toBeTruthy();
+  });
+
+  it("distinguishes local calendar days even just after midnight", () => {
+    const today = new Date(2026, 11, 15, 0, 1);
+    const stamp = (day: number) => new Date(2026, 11, day, 18, 17).toISOString();
+    expect(activityTime(stamp(15), today)).toBe("06:17 PM");
+    expect(activityTime(stamp(14), today)).toBe("Yesterday · 06:17 PM");
+    expect(activityTime(stamp(11), today)).toBe("Dec 11 · 06:17 PM");
+  });
+
+  it.each([true, false])("opens the latest demo trace only when an incident exists (%s)", async exists => {
+    const latest = {...order, status:"resolved", grounded_sops:[]};
+    request.mockImplementation(async url => {
+      if (String(url).endsWith("twin/stream")) return new Response(null, {status:403});
+      if (String(url).endsWith("twin/activity")) return Response.json({items:[]});
+      if (String(url).endsWith("/detail")) return Response.json(latest);
+      if (String(url).endsWith("/traces")) return Response.json([]);
+      return Response.json(exists ? [latest] : []);
+    });
+    render(<Workspace initialRole="manager" available={[]} initialDemoView="trace"/>);
+    await screen.findByText("Feed unavailable", {selector:".connection"});
+    expect(request).toHaveBeenCalledWith("/api/backend/work-orders?limit=1&offset=0", expect.anything());
+    if (exists) {
+      expect(await screen.findByRole("tab", {name:"Agent & MCP Trace", selected:true})).toBeTruthy();
+      expect(request).toHaveBeenCalledWith("/api/backend/incidents/" + incidentId + "/traces", expect.anything());
+    } else {
+      expect(screen.getByRole("heading", {name:"Digital Twin"})).toBeTruthy();
+      expect(screen.queryByRole("dialog")).toBeNull();
+    }
+  });
+
   it("labels bypassed sensors for an explicit P1 emergency even after assignment", () => {
     const {rerender} = render(<TriageStepper progress={{sensors:"skipped", sops:"complete", work_order:"complete", twin:"complete", finished:true,
       report:{incident_id:incidentId, evidence_revision:0, status:"open", priority:"P1", branch:"work_order", reason:"critical_reported", zone_confirmation_required:false}}}/>);
@@ -380,6 +448,16 @@ describe("manager and technician actions", () => {
     const drawer = await screen.findByRole("dialog");
     expect(await within(drawer).findByRole("tab", {name:tab, selected:true})).toBeTruthy();
     if (tab === "Operations") expect(await within(drawer).findByText("Photo auto-purged after 24h (privacy policy)")).toBeTruthy();
+  });
+
+  it("limits the newest-first activity feed to twelve events", async () => {
+    const items = Array.from({length:16}, (_,id)=>({id,order_id:incidentId,zone_id:zone.id,message:"Event "+id,created_at:order.updated_at}));
+    request.mockImplementation(async url => String(url).endsWith("twin/activity") ? Response.json({items}) : new Response(null,{status:403}));
+    render(<Twin/>);
+    await screen.findByText("Event 0");
+    expect(screen.getAllByText(/^Event /)).toHaveLength(12);
+    expect(screen.getByText("Event 11")).toBeTruthy();
+    expect(screen.queryByText("Event 12")).toBeNull();
   });
 
   it("lists Facility Manager first in the demo role picker", () => {
@@ -504,7 +582,11 @@ describe("manager and technician actions", () => {
     expect(screen.getByRole("button", {name: "Rerun Review"})).toBeTruthy();
     expect(screen.queryByRole("button", {name: "Dismiss Review"})).toBeNull();
     fireEvent.click(screen.getByRole("button", {name: "Resolve"}));
+    expect(screen.queryByRole("button", {name: "Resolve"})).toBeNull();
     fireEvent.click(screen.getByRole("button", {name: "Confirm Resolution"}));
+    const confirmation = screen.getByRole("group", {name: "Confirm incident action"});
+    expect(within(confirmation).getByRole("status").textContent).toBe("Resolving work order…");
+    expect(screen.queryByText("Updating incident…")).toBeNull();
     await screen.findByText("Incident closed.");
     const review = request.mock.calls.find(([url]) => String(url).endsWith("/review"));
     expect(JSON.parse(String(review?.[1]?.body)).action).toBe("resolve");

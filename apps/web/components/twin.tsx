@@ -5,7 +5,7 @@ import { SelectField } from "./ui/select-field";
 import { Activity, ClipboardCheck, Layers3, Radio, ShieldAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
-import type { ActivityItem, WorkOrderDetail } from "@/lib/contracts";
+import type { ActivityItem, WorkOrder, WorkOrderDetail } from "@/lib/contracts";
 import { useTwin, streamTwin } from "@/lib/twin-store";
 import { floorLabels, statusLabels, zoneSeeds } from "@/lib/zones";
 import { CustomPlan, FloorPlan, FloorSummary } from "./floor-plan";
@@ -22,7 +22,21 @@ const floorFilters = [
   {label: "Terrace", codes: ["T"]},
 ];
 
-export function Twin({facilityName = "Demo Building", demo = true, onSetup,target}: {facilityName?: string; demo?: boolean; onSetup?:()=>void;target?:{incident:string;zone:string}|null}) {
+export function activityTime(timestamp: string, today = new Date()) {
+  const event = new Date(timestamp);
+  const time = event.toLocaleTimeString("en-US", {hour: "2-digit", minute: "2-digit"});
+  if (event.toDateString() === today.toDateString()) return time;
+  const yesterday = new Date(today);
+  yesterday.setDate(today.getDate() - 1);
+  const date = event.toDateString() === yesterday.toDateString() ? "Yesterday"
+    : event.toLocaleDateString("en-US", {month: "short", day: "numeric",
+      year: event.getFullYear() === today.getFullYear() ? undefined : "numeric"});
+  return date + " · " + time;
+}
+
+export function Twin({facilityName = "Demo Building", demo = true, onSetup, target, openLatestTrace = false}: {
+  facilityName?: string; demo?: boolean; onSetup?:()=>void; target?:{incident:string;zone:string}|null; openLatestTrace?: boolean;
+}) {
   const {zones, orders, selectedZone, selectZone, clockOffset, connection} = useTwin();
   const [activity, setActivity] = useState<ActivityItem[]>([]);
   const [activityError, setActivityError] = useState(false);
@@ -41,12 +55,27 @@ export function Twin({facilityName = "Demo Building", demo = true, onSetup,targe
   }, [target]);
 
   useEffect(() => {
+    if (!demo || !openLatestTrace) return;
+    const abort = new AbortController();
+    // The manager list is newest first and includes incidents already off the live map.
+    api<WorkOrder[]>("work-orders?limit=1&offset=0", {signal: abort.signal})
+      .then(([latest]) => {
+        if (abort.signal.aborted || !latest || useTwin.getState().selectedZone) return;
+        setInitialTab("trace");
+        setOrderId(latest.id);
+        selectZone(latest.zone_id);
+      })
+      .catch(() => { /* The live twin remains usable if the lookup fails. */ });
+    return () => abort.abort();
+  }, [demo, openLatestTrace, selectZone]);
+
+  useEffect(() => {
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     async function refresh() {
       try {
         const feed = await api<{items: ActivityItem[]}>("twin/activity", {signal: abort.signal});
-        if (!abort.signal.aborted && Array.isArray(feed?.items)) { setActivity(feed.items); setActivityError(false); }
+        if (!abort.signal.aborted && Array.isArray(feed?.items)) { setActivity(feed.items.slice(0, 12)); setActivityError(false); }
       } catch {
         if (!abort.signal.aborted) setActivityError(true);
       } finally {
@@ -128,7 +157,7 @@ export function Twin({facilityName = "Demo Building", demo = true, onSetup,targe
           <button className="activity-item" type="button" onClick={() => visit(item.zone_id, item.order_id,
             item.message.startsWith("Triage result") || item.message.endsWith("via MCP") ? "trace" : "operations")}>
             <span><strong>{item.message}</strong><small>{zones.find(entry => entry.id === item.zone_id)?.label ?? "Incident"} · WO-{item.order_id.slice(0, 8).toUpperCase()}</small></span>
-            <time dateTime={item.created_at} title={new Date(item.created_at).toLocaleString()}>{new Date(item.created_at).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})}</time>
+            <time dateTime={item.created_at} title={new Date(item.created_at).toLocaleString()}>{activityTime(item.created_at)}</time>
           </button>
         </li>)}</ul>
           : !activityError && <p className="muted">{connection==="live"?"Live standby · Waiting for the first event.":connectionLabels[connection]}</p>}

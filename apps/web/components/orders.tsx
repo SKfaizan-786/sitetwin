@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
-import { Activity, Camera, CheckCircle2, Clock3, RefreshCw, Timer, Wrench } from "lucide-react";
+import { Activity, Camera, CheckCircle2, Clock3, RefreshCw, ShieldCheck, Timer, Wrench } from "lucide-react";
 import type { AcousticProfile, Incident, Priority, Role, WorkOrder, WorkOrderDetail, ZoneTag } from "@/lib/contracts";
 import { acknowledge, api, assignTechnician, completeWork, confirmZone, reviewIncident, simulateSlaBreach } from "@/lib/api";
 import { acousticPatternLabels } from "@/lib/audio";
@@ -72,7 +72,7 @@ export function OrderActions({order, tag, role, simulationEnabled, onChanged}: {
   const [confirming, setConfirming] = useState<"dismiss" | "resolve" | null>(null);
   const resolutionBox=useRef<HTMLDivElement>(null);
   useEffect(()=>{
-    if(confirming==="resolve"){
+    if(confirming){
       resolutionBox.current?.focus({preventScroll:true});
       resolutionBox.current?.scrollIntoView?.({block:"center",behavior:window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth"});
     }
@@ -164,14 +164,14 @@ export function OrderActions({order, tag, role, simulationEnabled, onChanged}: {
           <Button disabled={!!busy || !chosen || (heldP1 && !safetyCleared)} onClick={() => void run("assign")}>Assign Technician</Button>
         </>}
     </div>}
-    <div className="button-row">
+    {!confirming && <div className="button-row">
       {canConfirm && <Button disabled={!!busy} onClick={() => run("confirm")}>Confirm Zone</Button>}
       {canRerun && <Button variant="outline" disabled={!!busy} onClick={() => run("rerun")}><RefreshCw size={15}/>Rerun Review</Button>}
-      {isManager && review && <Button variant="outline" disabled={!!busy} onClick={() => setConfirming("dismiss")}>Dismiss Review</Button>}
+      {isManager && review && <Button variant="outline" disabled={!!busy} onClick={() => {setFeedback(""); setConfirming("dismiss");}}>Dismiss Review</Button>}
       {canAck && <Button disabled={!!busy} onClick={() => run("acknowledge")}><CheckCircle2 size={16}/>Acknowledge</Button>}
-      {isManager && issued && <Button variant="outline" disabled={!!busy} onClick={() => setConfirming("resolve")}>Resolve</Button>}
+      {isManager && issued && <Button variant="outline" disabled={!!busy} onClick={() => {setFeedback(""); setConfirming("resolve");}}>Resolve</Button>}
       {canSimulate && <Button variant="ghost" disabled={!!busy} onClick={() => run("simulate")}><Timer size={15}/>Simulate SLA Breach</Button>}
-    </div>
+    </div>}
     {canComplete && <form className="repair-form" onSubmit={(event) => {event.preventDefault(); void run("complete");}}>
       <label>Repair note (optional)
         <input type="text" value={repairNote} maxLength={240} disabled={!!busy} onChange={(event) => setRepairNote(event.target.value)}/>
@@ -181,17 +181,20 @@ export function OrderActions({order, tag, role, simulationEnabled, onChanged}: {
     {confirming && <div ref={resolutionBox} tabIndex={-1} role="group" aria-label="Confirm incident action" className={"confirm-box "+(confirming==="resolve"?"resolution-box":"")}>
       <p>{confirming === "resolve" ? "Resolve Work Order & Clear Zone Alert?" : "Dismiss this report?"}</p>
       <div className="button-row">
-        <Button variant={confirming==="resolve"?"default":"danger"} disabled={!!busy} onClick={() => run(confirming)}>{confirming === "resolve" ? "Confirm Resolution" : "Confirm dismissal"}</Button>
+        <Button variant={confirming==="resolve"?"default":"danger"} disabled={!!busy} aria-busy={!!busy} onClick={() => run(confirming)}>
+          {busy ? <span role="status">{confirming === "resolve" ? "Resolving work order…" : "Dismissing report…"}</span>
+            : confirming === "resolve" ? "Confirm Resolution" : "Confirm dismissal"}
+        </Button>
         <Button variant="ghost" disabled={!!busy} onClick={() => setConfirming(null)}>Cancel</Button>
       </div>
     </div>}
-    {(feedback || busy) && <small role="status">{busy ? "Updating incident…" : feedback}</small>}
+    {(feedback || (busy && !confirming)) && <small role="status">{busy ? "Updating incident…" : feedback}</small>}
   </div>;
 }
 
 function PhotoThumbnail({id}: {id: string}) {
   const [failed, setFailed] = useState(false);
-  if (failed) return <p className="muted">Photo no longer available.</p>;
+  if (failed) return <small className="photo-note muted"><ShieldCheck size={14}/>Photo no longer available.</small>;
   // eslint-disable-next-line @next/next/no-img-element -- The same-origin thumbnail requires the signed browser session.
   return <img className="incident-photo" src={"/api/backend/work-orders/" + id + "/thumbnail"} alt="Reported facility fault" onError={() => setFailed(true)}/>;
 }
@@ -258,7 +261,7 @@ export function OrderDetail({order, role, tag, offset, onChanged, initialTab = "
     <div className="row incident-summary"><div className="button-row">
       <strong className="code-badge">{live.display_code}</strong>
       {live.priority && <strong className={"priority priority-" + live.priority}>{priorityLabels[live.priority]}</strong>}
-      <span className="muted">{readable(live.status)}</span>
+      {live.status !== "resolved" && <span className={role === "technician" ? "code-badge" : "muted"}>{readable(live.status)}</span>}
     </div><Countdown order={live} offset={offset}/></div>
     {role === "manager" && <div className="incident-tabs" role="tablist" aria-label="Incident detail">
       {(["operations", "trace"] as const).map((item) => <button key={item} type="button"
@@ -275,12 +278,13 @@ export function OrderDetail({order, role, tag, offset, onChanged, initialTab = "
     {error && <p role="status" className="muted">{error} <button className="inline-action" onClick={() => setRefresh((n) => n + 1)}>Retry</button></p>}
     {tab === "operations" ? <div className="operation-sections" role={role === "manager" ? "tabpanel" : undefined}
       id={tabId + "panel-operations"} aria-labelledby={role === "manager" ? tabId + "operations" : undefined}>
+      <div className="operation-body">
       <RepairVerification order={live}/>
       <section className="incident-card">
         <h3><Camera size={17}/> Visual Evidence</h3>
         <div className="incident-evidence">
           {detail?.has_photo_thumbnail ? <PhotoThumbnail key={live.updated_at} id={live.id}/>
-            : <p className="muted">{detail ? "Photo auto-purged after 24h (privacy policy)" : "Loading evidence…"}</p>}
+            : <small className="photo-note muted"><ShieldCheck size={14} aria-hidden="true"/>{detail ? "Photo auto-purged after 24h (privacy policy)" : "Loading evidence…"}</small>}
           <AcousticSignature profile={detail?.acoustic_profile}/>
           {role !== "technician" && detail?.reporter_note && <div className="reporter-note"><h4>Field note</h4><p>{detail.reporter_note}</p></div>}
         </div>
@@ -321,7 +325,9 @@ export function OrderDetail({order, role, tag, offset, onChanged, initialTab = "
             : !sops.some((sop) => sop.common_spares.length) && !live.parts.length && <p className="muted">No spares recommended.</p>}
         </div>
       </section>
-      <div className="job-action-bar">
+      {role==="technician" && <small className="muted">The facility manager verifies the completed work and closes the order.</small>}
+      </div>
+      <div className={role === "manager" ? "job-action-bar manager-actions" : "job-action-bar"}>
       <OrderActions order={live} tag={tag} role={role} simulationEnabled={detail?.can_simulate_sla_breach} onChanged={(next) => {
         if (next) setActionOrder(next);
         setRefresh((n) => n + 1);
@@ -329,7 +335,7 @@ export function OrderDetail({order, role, tag, offset, onChanged, initialTab = "
       }}/>
       {detail && (tag || role==="technician") && live.issued_at && <a className="button button-outline share-action" target="_blank" rel="noopener noreferrer"
         href={whatsAppLink(live, detail.location ?? tag ?? zoneSeeds.find(z=>z.id===live.zone_id), title, sops.map(sop=>sop.citation_id), window.location.origin)}>Share via WhatsApp ↗</a>}
-      </div>{role==="technician" && <small className="muted">The facility manager verifies the completed work and closes the order.</small>}
+      </div>
     </div> : <div role="tabpanel" id={tabId + "panel-trace"} aria-labelledby={tabId + "trace"}>
       <AgentTrace key={live.id} id={live.id} model={detail?.model_name} sops={sops}/>
     </div>}
@@ -337,6 +343,16 @@ export function OrderDetail({order, role, tag, offset, onChanged, initialTab = "
 }
 
 export function TechnicianOrders({specialty}:{specialty?:string} = {}) {
+  const panel = useRef<HTMLElement>(null);
+  function selectJob(id: string) {
+    select(id);
+    if (window.matchMedia?.("(width < 1024px)").matches) {
+      requestAnimationFrame(() => {
+        panel.current?.focus({preventScroll: true});
+        panel.current?.scrollIntoView?.({block: "start"});
+      });
+    }
+  }
   const [completed,setCompleted]=useState(false);
   const [orders, setOrders] = useState<WorkOrder[]>([]);
   const [selection, select] = useState<string | null>(null);
@@ -372,16 +388,16 @@ export function TechnicianOrders({specialty}:{specialty?:string} = {}) {
   );
   const selected = jobs.find((order) => order.id === selection) ?? jobs[0];
   return <section className="tech-orders" aria-label="Current technician assignments">
-    {loading && <p role="status">Loading your assignments…</p>}
-    {error && <p role="alert" className="error">{error}</p>}
     <aside className="technician-rail"><section className="panel job-list"><h2>Job queue</h2>
+      {loading && <p role="status">Loading your assignments…</p>}
+      {error && <p role="alert" className="error">{error}</p>}
       <div className="floor-filters" role="group" aria-label="Job status">
         <button aria-pressed={!completed} onClick={()=>setCompleted(false)}>Active ({activeJobs.length})</button>
         <button aria-pressed={completed} onClick={()=>setCompleted(true)}>Completed ({completedJobs.length})</button>
       </div>
       {!loading && !error && !jobs.length && <p className="muted">{completed?"No completed jobs.":"No active jobs assigned."}</p>}
       {jobs.map((job) => <button type="button" className="queue-item" key={job.id}
-        aria-pressed={job.id === selected.id} onClick={() => select(job.id)}>
+        aria-pressed={job.id === selected.id} onClick={() => selectJob(job.id)}>
         <span className={"priority priority-" + job.priority}>{job.priority}</span>
         <span><strong>{zoneSeeds.find(({id}) => id === job.zone_id)?.label ?? "Assigned zone"}</strong>
           <small>{job.display_code} · {readable(job.status)}</small></span>
@@ -392,7 +408,7 @@ export function TechnicianOrders({specialty}:{specialty?:string} = {}) {
         {specialty && <div><dt>Specialty Domain</dt><dd>{trades[specialty] ?? (specialty==="Civil"?"Civil safety":specialty)}</dd></div>}
       </dl></section></aside>
       {!loading && !error && !completed && !activeJobs.length && <article className="panel technician-empty"><CheckCircle2 size={24}/><p>{completedJobs.length > 0 ? "All caught up" : "Standing by"} — new jobs for your trade will appear here automatically.</p></article>}
-      {selected && <article className="panel">
+      {selected && <article className="panel job-detail" ref={panel} tabIndex={-1} aria-label="Selected job">
       <h2>{zoneSeeds.find(({id}) => id === selected.zone_id)?.label ?? "Assigned zone"}</h2>
       <OrderDetail tag={zoneSeeds.find(z=>z.id===selected.zone_id)} key={selected.id} order={selected} role="technician" onChanged={(next) => {
         if (next) setOrders((current) => current.map((row) => row.id === next.id ? next : row));

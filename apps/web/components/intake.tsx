@@ -54,8 +54,9 @@ export function reportData(tag: ZoneTag, incident: string, options: {
   return data;
 }
 
-export function Intake({demo = true, onConfigure, onViewTwin}: {
+export function Intake({demo = true, onConfigure, onViewTwin, onSubmitted}: {
   demo?: boolean; onConfigure?: () => void; onViewTwin?:(incident:string,zone:string)=>void;
+  onSubmitted?: (incident: string, zone: string) => void;
 }) {
   const [photo, setPhoto] = useState<File | null>(null);
   const [preview, setPreview] = useState("");
@@ -243,6 +244,7 @@ export function Intake({demo = true, onConfigure, onViewTwin}: {
       const accepted = await submitReport(request.current);
       setResult(accepted);
       setRetake(false);
+      onSubmitted?.(accepted.incident_id, zone.id);
     } catch (err) {
       setWatch(null); setProgress(null);
       setError(err instanceof Error ? err.message : "Could not submit the report.");

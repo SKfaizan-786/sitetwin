@@ -4,9 +4,10 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { SelectField } from "./ui/select-field";
 
 import { Activity, Building2, Camera, CheckCircle2, ClipboardList, MapPinned, Menu, ShieldCheck, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { roleLabels, type Role } from "@/lib/contracts";
+import { useDemoReports } from "@/lib/demo-reports";
 import { Button, PendingLabel } from "./ui/button";
 import { Intake } from "./intake";
 import { FacilitySetup } from "./facility-setup";
@@ -22,9 +23,9 @@ const technicianTitles: Record<string,string> = {
 };
 const demoRoleOrder: Role[] = ["manager", "resident", "guard", "technician"];
 
-export function Workspace({initialRole, available, trades=[], initialTrade, accountTrade, facilitySlug, facilityName = "Demo Building", signedIn = false, userName, initialSetup = false, emailVerified = false}: {
+export function Workspace({initialRole, available, trades=[], initialTrade, accountTrade, facilitySlug, facilityName = "Demo Building", signedIn = false, userName, initialSetup = false, initialDemoView, emailVerified = false}: {
   initialRole: Role; trades?:string[]; initialTrade?:string; accountTrade?:string; userName?: string; initialSetup?: boolean; available: Role[]; facilitySlug?:string; facilityName?: string; signedIn?: boolean;
-  emailVerified?: boolean;
+  emailVerified?: boolean; initialDemoView?: "intake" | "trace";
 }) {
   const [role, setRole] = useState(initialRole);
   const [trade,setTrade]=useState(initialTrade);
@@ -37,7 +38,8 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
     desktop.addEventListener("change", closeOnDesktop);
     return () => desktop.removeEventListener("change", closeOnDesktop);
   }, [menuOpen]);
-  const [view, setView] = useState<"twin"|"intake"|"setup"|"reports">(initialSetup ? "setup" : "twin");
+  const content = useRef<HTMLDivElement>(null);
+  const [view, setView] = useState<"twin"|"intake"|"setup"|"reports"|"trace">(initialSetup ? "setup" : initialDemoView ?? "twin");
   const [target,setTarget]=useState<{incident:string;zone:string} | null>(null);
   const [showVerification, setShowVerification] = useState(emailVerified);
   useEffect(() => {
@@ -52,6 +54,7 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
   }, [showVerification]);
 
   function navigate(next: typeof view) {
+    if (content.current) content.current.scrollTop = 0;
     setMenuOpen(false);
     setShowVerification(false);
     setTarget(null); setView(next);
@@ -76,6 +79,7 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
     try {
       const reply = await fetch("/api/session", {method: "DELETE"});
       if (!reply.ok) throw new Error();
+      if (!signedIn) useDemoReports.getState().clear();
       router.replace("/");
       router.refresh();
     } catch {
@@ -83,9 +87,9 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
       setPending(null);
     }
   }
-  const twin = role === "manager" && view === "twin";
+  const twin = role === "manager" && (view === "twin" || view === "trace");
   const reporter = role === "resident" || role === "guard";
-  const reports = signedIn && reporter && view === "reports";
+  const reports = reporter && view === "reports";
   const intake = (reporter && !reports) || (role === "manager" && view === "intake");
   const accountControls = <>
       {role && <div className="site-label"><span className="site-icon"><MapPinned size={17}/></span><span>{facilityName}<small>Facility workspace</small></span></div>}
@@ -105,7 +109,7 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
   const tabs = [
     {view: "twin", label: "Digital Twin", icon: Activity, allowed: role === "manager", active: twin},
     {view: "intake", label: "Report Incident", short: "Report", icon: Camera, allowed: reporter || role === "manager", active: intake},
-    {view: "reports", label: "My Reports", icon: ClipboardList, allowed: signedIn && reporter, active: reports},
+    {view: "reports", label: "My Reports", icon: ClipboardList, allowed: reporter, active: reports},
     {view: "setup", label: "Facility Setup", short: "Setup", icon: Building2, allowed: signedIn && role === "manager", active: view === "setup"},
     {view: "twin", label: "My Assigned Jobs", short: "My Jobs", icon: ClipboardList, allowed: role === "technician", active: true},
   ] as const;
@@ -141,7 +145,7 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
       </nav>
       <div className="sidebar-account">{accountControls}</div>
     </aside>
-    <main className={intake ? "report-main" : undefined}>
+    <main className={intake ? "report-main" : role === "technician" ? "jobs-main" : undefined}>
       <header className="page-header"><div>
         {role && <div className="breadcrumb">{facilityName} <span>/</span> {view === "setup" ? "Facility Setup" : twin ? "Digital Twin" : intake ? "Report Incident" : reports ? "My Reports" : "My Assigned Jobs"}</div>}
         <h1>{view === "setup" ? "Facility Setup" : twin ? "Digital Twin" : intake ? "Report an Incident" : reports ? "My Reports" : role === "technician" ? "My Assigned Jobs" : "SiteTwin Workspace"}</h1>
@@ -151,19 +155,22 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
       {twin && <Button variant="outline" onClick={() => navigate("intake")}><Camera size={17}/>Report incident</Button>}
       </header>
       {error && !menuOpen && <p role="alert" className="error">{error}</p>}
-      {twin && <Twin target={target} onSetup={()=>navigate("setup")} facilityName={facilityName} demo={!signedIn}/>}
-      {view === "setup" && showVerification && <p className="verification-banner" role="status">
-        <CheckCircle2 size={19} aria-hidden="true"/>Email verified! Add your first building zone below to activate your Digital Twin.
-      </p>}
-      {view==="setup" && role==="manager" && signedIn && <FacilitySetup slug={facilitySlug} onTwin={()=>navigate("twin")}/>}
-      {(reporter || intake) && <div hidden={reports}><Intake
-        key={role}
-        demo={!signedIn}
-        onConfigure={signedIn && role === "manager" ? () => navigate("setup") : undefined}
-        onViewTwin={role === "manager" ? (incident, zone) => {navigate("twin"); setTarget({incident, zone});} : undefined}
-      /></div>}
-      {reports && <MyReports/>}
-      {role === "technician" && <TechnicianOrders specialty={signedIn ? accountTrade : trade} key={trade}/>}
+      <div className="workspace-content" ref={content}>
+        {twin && <Twin target={target} openLatestTrace={view === "trace"} onSetup={()=>navigate("setup")} facilityName={facilityName} demo={!signedIn}/>}
+        {view === "setup" && showVerification && <p className="verification-banner" role="status">
+          <CheckCircle2 size={19} aria-hidden="true"/>Email verified! Add your first building zone below to activate your Digital Twin.
+        </p>}
+        {view==="setup" && role==="manager" && signedIn && <FacilitySetup slug={facilitySlug} onTwin={()=>navigate("twin")}/>}
+        {(reporter || intake) && <div hidden={reports}><Intake
+          key={role}
+          demo={!signedIn}
+          onSubmitted={reporter && !signedIn ? (id, zone) => useDemoReports.getState().remember(role, id, zone) : undefined}
+          onConfigure={signedIn && role === "manager" ? () => navigate("setup") : undefined}
+          onViewTwin={role === "manager" ? (incident, zone) => {navigate("twin"); setTarget({incident, zone});} : undefined}
+        /></div>}
+        {reports && <MyReports demoRole={signedIn ? undefined : role}/>}
+        {role === "technician" && <TechnicianOrders specialty={signedIn ? accountTrade : trade} key={trade}/>}
+      </div>
     </main>
   </div>;
 }

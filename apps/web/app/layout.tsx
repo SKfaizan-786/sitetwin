@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from "next";
+import workOrderPreview from "@/public/images/landing-work-order.png";
 import type { ReactNode } from "react";
 import { Plus_Jakarta_Sans, JetBrains_Mono } from "next/font/google";
 import { ServiceWorker } from "@/components/service-worker";
@@ -18,13 +19,13 @@ export const metadata: Metadata = {
   openGraph: {
     title: pageTitle,
     description: pageDescription,
-    images: [{ url: "/images/landing-work-order.png", width: 1864, height: 922, alt: "SiteTwin digital twin floorplan and checked work order" }],
+    images: [{ url: workOrderPreview.src, width: workOrderPreview.width, height: workOrderPreview.height, alt: "SiteTwin digital twin floorplan and checked work order" }],
   },
   twitter: {
     card: "summary_large_image",
     title: pageTitle,
     description: pageDescription,
-    images: ["/images/landing-work-order.png"],
+    images: [workOrderPreview.src],
   },
   manifest: "/manifest.webmanifest",
   icons: {icon: "/icon-192.png", apple: "/icon-192.png"},

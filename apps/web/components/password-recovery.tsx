@@ -4,12 +4,14 @@ import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { postAccount } from "@/lib/account-client";
 import { formError } from "@/lib/form-validation";
+import { useAuthValidation } from "./auth-validation";
 import { AuthLayout } from "./auth-layout";
 import { PasswordField } from "./password-field";
 import { Button, PendingLabel } from "./ui/button";
 
 export function PasswordRecovery({resetToken}: {resetToken?: string}) {
   const reset = resetToken !== undefined;
+  const fieldsUI = useAuthValidation();
   const [busy, setBusy] = useState(false);
   const [complete, setComplete] = useState(false);
   const [error, setError] = useState("");
@@ -17,7 +19,9 @@ export function PasswordRecovery({resetToken}: {resetToken?: string}) {
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
-    const validation = formError(event.currentTarget);
+    setError("");
+    if (!reset && !fieldsUI.validate(event.currentTarget)) return;
+    const validation = reset ? formError(event.currentTarget) : "";
     if (validation) { setError(validation); return; }
     const fields = new FormData(event.currentTarget);
     if (reset && fields.get("new_password") !== fields.get("confirm_password")) {
@@ -38,7 +42,7 @@ export function PasswordRecovery({resetToken}: {resetToken?: string}) {
   }
 
   return <AuthLayout>
-    <form className="intake-form" noValidate onSubmit={submit}>
+    <form className="intake-form" noValidate onSubmit={submit} onChange={fieldsUI.onChange}>
       <h1>{reset ? "Reset your password" : "Forgot your password?"}</h1>
       {complete ? <p role="status">{reset ? "Password updated. You can now sign in with your new password."
         : "If an account exists for that email, we’ll send a reset link."}</p>
@@ -49,9 +53,10 @@ export function PasswordRecovery({resetToken}: {resetToken?: string}) {
           <PasswordField label="Confirm new password" name="confirm_password" hint={false}/>
         </> : <>
           <p>Enter the email address you use to sign in.</p>
-          <label>Email<input name="email" type="email" autoComplete="email" required/></label>
+          <div><label>Email<input name="email" type="email" autoComplete="email" placeholder="you@facility.com" required
+            {...fieldsUI.props("email")}/></label>{fieldsUI.message("email")}</div>
         </>}
-        {error && <p role="alert" className="error">{error}</p>}
+        {error && <p id="recovery-error" role="alert" className="error">{error}</p>}
         <Button type="submit" disabled={busy} aria-busy={busy}>
           {busy ? <PendingLabel label={reset ? "Updating password..." : "Sending reset link..."}/>
             : reset ? "Update password" : "Send reset link"}

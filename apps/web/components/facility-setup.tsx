@@ -78,11 +78,16 @@ export function FacilitySetup({onTwin,slug}:{slug?:string;onTwin:()=>void}) {
     <button disabled={busy} aria-pressed={step==="zones"} onClick={()=>go("zones")}>1 · Locations</button>
     <button disabled={busy} aria-pressed={step==="technicians"} onClick={()=>go("technicians")}>2 · Team &amp; Roster</button></div>
     <div className={step==="zones" ? "setup-columns setup-locations" : "setup-columns setup-team"}>
-    {step==="technicians" && <section className="panel">{step==="technicians" && slug && <p className="join-code">Facility Join Code <code>{slug}</code> <Button variant="outline" onClick={async()=>{try{await navigator.clipboard.writeText(slug);setFeedback("Join code copied.");}catch{setFailure("Select the join code and copy it manually.");}}}>Copy</Button></p>}<TeamDirectory key={revision}/></section>}
-    <section className="panel technician-editor">
-    {step==="technicians" && <><h2>Quick-add a technician</h2><div className="button-row"><Button className="manual-add-toggle" variant="outline" disabled={busy} aria-expanded={addingTechnician}
-      onClick={()=>{setInvitation(null);setAddingTechnician(!addingTechnician);}}>
-      {addingTechnician ? "Cancel" : "+ Add technician manually"}</Button></div></>}
+    {step==="technicians" && <header className="panel roster">
+      <div className="row"><h2>Team &amp; Roster</h2>
+        <Button variant="outline" disabled={busy} aria-expanded={addingTechnician}
+          onClick={()=>{setInvitation(null);setAddingTechnician(!addingTechnician);}}>
+          {addingTechnician ? "Cancel" : "+ Add technician"}
+        </Button>
+      </div>
+      {slug && <p className="join-code">Facility Join Code <code>{slug}</code> <Button variant="outline" onClick={async()=>{try{await navigator.clipboard.writeText(slug);setFeedback("Join code copied.");}catch{setFailure("Select the join code and copy it manually.");}}}>Copy</Button></p>}
+    </header>}
+    {(step==="zones" || addingTechnician || invitation) && <section className="panel technician-editor">
     {invitation && <div className="signin-share"><strong>Sign-in details for {invitation.email}</strong>
       <div className="button-row"><Button variant="outline" onClick={()=>shareSignIn("copy")}>
         <Copy size={15}/>Copy sign-in details</Button>
@@ -102,7 +107,7 @@ export function FacilitySetup({onTwin,slug}:{slug?:string;onTwin:()=>void}) {
       <label>Trade<SelectField label="Trade" name="trade">{Object.entries(tradeLabels).map(([value,label])=><option key={value} value={value}>{label}</option>)}</SelectField></label>
       <PasswordField label="Initial password" name="password"/></>}
       <div className="button-row"><Button type="submit">{step==="zones"?"Add zone":"Create technician account"}</Button>{step==="zones" && location.some(Boolean) && <Button variant="ghost" onClick={()=>setLocation(["","",""])}>Clear</Button>}</div></fieldset></form>}
-    </section>{step==="zones" && <ConfiguredZones revision={revision}/>}</div>
+    </section>}{step==="zones" ? <ConfiguredZones revision={revision}/> : <TeamDirectory key={revision}/>}</div>
     {feedback && <p role="status">{feedback}</p>}{failure && <p className="error" role="alert">{failure}</p>}
     <div className="button-row setup-actions">{step==="zones" && <Button disabled={busy} onClick={()=>go("technicians")}>Continue to technicians</Button>}
       <Button disabled={busy} variant="outline" onClick={onTwin}>View Digital Twin</Button></div>
@@ -131,12 +136,12 @@ function TeamDirectory() {
     void refresh();
     return ()=>{controller.abort();clearTimeout(timer);};
   },[]);
-  return <div className="team-directory">
+  return <div className="panel team-directory">
     {failed && <p role="alert">Could not refresh the directory. Retrying shortly.</p>}
     {members ? <><div className="floor-filters" role="group" aria-label="Member directory">
       <button aria-pressed={technicians} onClick={()=>showTechnicians(true)}>Technicians ({members.technicians.length})</button>
       <button aria-pressed={!technicians} onClick={()=>showTechnicians(false)}>Residents &amp; Guards ({members.residents_and_guards.length})</button></div>
-      <div className="member-scroll">{technicians ? <>
+      <div className="member-scroll" key={String(technicians)} tabIndex={0} role="region" aria-label="Members">{technicians ? <>
       {members.technicians.length===0 && <p>No technicians yet.</p>}
       <ul>{members.technicians.map(t=><li key={t.id}><strong>{t.display_name}</strong> · {tradeLabels[t.trade] ?? t.trade} · {t.active?"Active":"Inactive"}<small>{t.email ?? "No email on file"}</small></li>)}</ul>
       </> : <>
