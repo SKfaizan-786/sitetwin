@@ -4,7 +4,7 @@ import { SelectField } from "./ui/select-field";
 
 import Link from "next/link";
 import { ArrowRight, Camera, ChevronDown, LocateFixed, MapPin, MessageSquare, Mic, Play, Send, ShieldAlert, Upload, X, type LucideIcon } from "lucide-react";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useImperativeHandle, useRef, useState, type Ref, type FormEvent } from "react";
 import { AcousticSignature } from "./orders";
 import { Button } from "./ui/button";
 import { acousticFeatures, captureAudio, captureGps, type AcousticCapture } from "@/lib/audio";
@@ -54,7 +54,8 @@ export function reportData(tag: ZoneTag, incident: string, options: {
   return data;
 }
 
-export function Intake({demo = true, onConfigure, onViewTwin, onSubmitted}: {
+export function Intake({ref, demo = true, onViewReports, onConfigure, onViewTwin, onSubmitted}: {
+  ref?: Ref<{startNew:()=>void}>; onViewReports?:()=>void;
   demo?: boolean; onConfigure?: () => void; onViewTwin?:(incident:string,zone:string)=>void;
   onSubmitted?: (incident: string, zone: string) => void;
 }) {
@@ -268,12 +269,17 @@ export function Intake({demo = true, onConfigure, onViewTwin, onSubmitted}: {
     if (!isRetake) { setNote(""); setResult(null); setGps(null); setGpsMessage(""); setAudio(null); setAudioMessage(""); setWave([]); setRemaining(3); setDanger(""); setFloor(""); setZoneId(""); }
   }
 
+  // Returning from My Reports should preserve an unfinished draft.
+  useImperativeHandle(ref, () => ({
+    startNew() { if (result && !busy && !retake) newCapture(false); },
+  }));
+
   if (busy && (!result || retake)) return <TriageStepper progress={progress}/>;
 
   if (result && !retake) return <section className="panel intake-form">
     <h2>Report received</h2>
     <p className="muted">Incident <span className="mono">{"WO-"+result.incident_id.slice(0,8).toUpperCase()}</span></p>
-    <p>{result.priority && <strong>{result.priority} · </strong>}{result.status.replaceAll("_", " ")}{result.reason ? " · " + result.reason.replaceAll("_", " ") : ""}</p>
+    {result.status !== "needs_review" && <p>{result.priority && <strong>{result.priority} · </strong>}{result.status.replaceAll("_", " ")}{result.reason ? " · " + result.reason.replaceAll("_", " ") : ""}</p>}
     <TriageStepper progress={progress} reason={result.reason} needsReview={result.status==="needs_review"} issued={result.branch==="work_order" && result.status==="assigned"}/>
     {error && <p role="alert" className="error">{error}</p>}
     <div className="button-row">
@@ -284,6 +290,7 @@ export function Intake({demo = true, onConfigure, onViewTwin, onSubmitted}: {
       {result.status === "reported" && <form onSubmit={send}><Button type="submit" disabled={busy}>Refresh report status</Button></form>}
       {onViewTwin && <Button disabled={busy} onClick={()=>onViewTwin(result.incident_id,zoneId)}>View on Digital Twin <ArrowRight size={16}/></Button>}
       <Button variant="outline" disabled={busy} onClick={() => newCapture(false)}>Start new report</Button>
+      {onViewReports && <Button disabled={busy} onClick={onViewReports}>My Reports <ArrowRight size={16}/></Button>}
     </div>
   </section>;
 

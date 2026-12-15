@@ -241,7 +241,7 @@ it("posts a starter zone and technician to the facility APIs",async()=>{
     ? {technicians:[],residents_and_guards:[]} : String(url).endsWith("/locations") ? [] : {}));
   const share=vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(navigator,"share",{configurable:true,value:share});
-  render(<FacilitySetup onTwin={()=>{}}/>);
+  render(<FacilitySetup/>);
   fireEvent.click(screen.getByRole("button",{name:"Electrical shaft"}));
   fireEvent.click(screen.getByRole("button",{name:"Add zone"}));
   await screen.findByRole("status");
@@ -250,7 +250,7 @@ it("posts a starter zone and technician to the facility APIs",async()=>{
   fireEvent.click(screen.getByRole("button",{name:"Continue to technicians"}));
   await screen.findByText("Technicians (0)");
   const add = screen.getByRole("button",{name:"+ Add technician"});
-  expect(add.closest("header")?.textContent).toContain("Team & Roster");
+  expect(add.closest("header")?.textContent).toContain("Technician accounts");
   fireEvent.click(add);
   enter("Name","Synthetic Technician");enter("Email","tech@example.com");choose("Trade","HVAC Technician");
   fireEvent.change(screen.getByLabelText(/Initial password/),{target:{value:"synthetic password"}});
@@ -272,6 +272,31 @@ it("posts a starter zone and technician to the facility APIs",async()=>{
   open.mockRestore();
   Reflect.deleteProperty(navigator,"clipboard");
   Reflect.deleteProperty(navigator,"share");
+});
+
+it.each([1,3,8,9,13])("keeps %i zones within the blueprint without overlapping",count=>{
+  const zones=Array.from({length:count},(_,i)=>({...zoneSeeds[0],id:String(i),building_code:"Tower-A",
+    floor_code:["Ground","Basement","Roof"][i] ?? "Level-"+i}));
+  const {container}=render(<CustomPlan zones={zones} selected={null} offset={0} onSelect={()=>{}}/>);
+  const [, ,width,height]=container.querySelector(".custom-plan")!.getAttribute("viewBox")!.split(" ").map(Number);
+  const rooms=Array.from(container.querySelectorAll(".room-outline"),room=>
+    ["x","y","width","height"].map(key=>Number(room.getAttribute(key))));
+  expect(rooms).toHaveLength(count);
+  if(count>8){
+    fireEvent.click(screen.getByRole("button",{name:"Roof"}));
+    expect(container.querySelectorAll(".room-filtered")).toHaveLength(count-1);
+    fireEvent.click(screen.getByRole("button",{name:"All Floors"}));
+    expect(container.querySelectorAll(".room-filtered")).toHaveLength(0);
+  }
+  expect(screen.getAllByText("COMMON CORRIDOR").length).toBeGreaterThan(0);
+  if(count>1){
+    expect(screen.getByText("SERVICE WING")).toBeTruthy();
+    expect(screen.getByText("ROOF WING")).toBeTruthy();
+  }
+  rooms.forEach(([x,y,w,h],i)=>{
+    expect(x>=0 && y>=0 && x+w<=width && y+h<=height && h>=110).toBe(true);
+    for(const [a,b,c,d] of rooms.slice(i+1)) expect(x+w<=a || a+c<=x || y+h<=b || b+d<=y).toBe(true);
+  });
 });
 
 it("groups custom rooms by block and floor with live SLA and keyboard selection",()=>{
@@ -360,7 +385,7 @@ it("shows the join code and live team lists alongside the technician form",async
     technicians:[{id:"t",display_name:"Sample Tech",email:"tech@example.com",trade:"plumbing",active:true}],
     residents_and_guards:[{id:"r",name:"Sample Resident",email:"resident@example.com",role:"resident"}],
   }));
-  render(<FacilitySetup slug="west-towers" onTwin={()=>{}}/>);
+  render(<FacilitySetup slug="west-towers"/>);
   fireEvent.click(screen.getByRole("button",{name:/Team & Roster/}));
   expect(await screen.findByText("Technicians (1)")).toBeTruthy();
   expect(screen.getByText("Residents & Guards (1)")).toBeTruthy();
@@ -485,7 +510,7 @@ it("maps zone labels to domain icons",()=>{
 });
 
 it("clears a selected starter chip or manually edited location",()=>{
-  render(<FacilitySetup onTwin={()=>{}}/>);
+  render(<FacilitySetup/>);
   const chip=screen.getByRole("button",{name:"Pump room"});
   fireEvent.click(chip);
   expect(chip.getAttribute("aria-pressed")).toBe("true");
@@ -498,6 +523,7 @@ it("clears a selected starter chip or manually edited location",()=>{
 
 it("changes a signed-in user's password from the sidebar",async()=>{
   render(<Workspace initialRole="manager" initialSetup available={[]} signedIn/>);
+  expect(screen.getByRole("button",{name:"View Digital Twin"}).closest(".page-header")).toBeTruthy();
   fireEvent.click(screen.getByRole("button",{name:"Change password"}));
   enter("Current password","temporary fixture");
   fireEvent.change(screen.getByLabelText(/New password/),{target:{value:"replacement fixture"}});

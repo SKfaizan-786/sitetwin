@@ -15,6 +15,7 @@ import pytest
 import uvicorn
 from PIL import Image, ImageDraw
 from pydantic import SecretStr
+from pydantic_ai.exceptions import ModelHTTPError, UnexpectedModelBehavior
 from pydantic_ai.messages import (
     BinaryContent,
     ModelResponse,
@@ -97,8 +98,11 @@ class AssessmentDouble:
         self.mode = "P1"
         self.calls = []
         self.retrieval_counts = []
+        self.failures = []
 
     def respond(self, messages, info):
+        if self.failures:
+            raise self.failures.pop(0)
         if self.mode == "unavailable":
             raise RuntimeError("Synthetic model outage")
         user = next(
@@ -1051,6 +1055,51 @@ async def test_recovery_assigns_acknowledged_order(
         if row["event"] == "tool.assign_technician"
     ]
     assert outcomes == (["dispatch_held", "assigned"] if legacy_hold else ["assigned"])
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        TimeoutError(),
+        ModelHTTPError(429, "test"),
+        ModelHTTPError(503, "test"),
+        httpx.ConnectError("synthetic connection failure"),
+        UnexpectedModelBehavior("synthetic malformed output"),
+    ],
+)
+async def test_triage_recovers_from_transient_model_error(live, photo, failure):
+    client, model, _, _, _ = live
+    model.mode = "P2"
+    model.failures.append(failure)
+    data = fields()
+    response = await client.post(
+        REPORTS, json=json_report(data, photo), headers=auth("resident")
+    )
+    assert response.json()["status"] == "assigned", response.text
+    traces = await get_traces(client, data["incident_id"])
+    details = [
+        row["details"] for row in traces if row["event"] == "assessment.completed"
+    ]
+    assert details[0]["outcome"] == "assessed"
+    assert details[0]["attempts"] == 2
+
+
+@pytest.mark.parametrize(("status", "attempts"), [(401, 1), (503, 2)])
+async def test_assessment_falls_back_with_bounded_attempts(
+    live, photo, status, attempts
+):
+    client, model, _, _, _ = live
+    model.failures = [ModelHTTPError(status, "test") for _ in range(3)]
+    data = fields()
+    response = await client.post(
+        REPORTS, json=json_report(data, photo), headers=auth("resident")
+    )
+    assert response.json()["status"] == "needs_review", response.text
+    traces = await get_traces(client, data["incident_id"])
+    details = [
+        row["details"] for row in traces if row["event"] == "assessment.completed"
+    ]
+    assert details == [{"outcome": "assessment_unavailable", "attempts": attempts}]
 
 
 @pytest.mark.parametrize("reason", ["assessment_unavailable", "sop_unavailable"])

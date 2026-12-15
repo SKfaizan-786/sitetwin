@@ -1,9 +1,18 @@
 import asyncio
 import logging
+from json import JSONDecodeError
 from typing import TypeVar
 from uuid import UUID, uuid4, uuid5
 
+import httpx
+from openai import APIConnectionError
+from pydantic import ValidationError
 from pydantic_ai import Agent
+from pydantic_ai.exceptions import (
+    ContentFilterError,
+    ModelHTTPError,
+    UnexpectedModelBehavior,
+)
 
 from sitetwin_api.assessment import (
     CONFIDENCE_THRESHOLD,
@@ -34,6 +43,30 @@ from sitetwin_contracts.mcp import (
 
 logger = logging.getLogger(__name__)
 Result = TypeVar("Result", bound=Contract)
+ASSESSMENT_TIMEOUTS = (18, 12)
+ASSESSMENT_RETRY_DELAY = 1
+
+
+def is_transient_assessment_error(error: Exception) -> bool:
+    if isinstance(error, ContentFilterError):
+        return False
+    if isinstance(error, ModelHTTPError):
+        return error.status_code in (408, 429) or 500 <= error.status_code < 600
+    if isinstance(error, httpx.HTTPStatusError):
+        status = error.response.status_code
+        return status in (408, 429) or 500 <= status < 600
+    return isinstance(
+        error,
+        (
+            TimeoutError,
+            ConnectionError,
+            httpx.TransportError,
+            APIConnectionError,
+            JSONDecodeError,
+            ValidationError,
+            UnexpectedModelBehavior,
+        ),
+    )
 
 
 class Pipeline:
@@ -124,14 +157,26 @@ class Pipeline:
     ) -> Assessment | None:
         proposal = None
         model_name = None
+        attempts = 0
         if self.agent is not None:
-            try:
-                async with asyncio.timeout(18):
-                    proposal, model_name = await assess(
-                        self.agent, photo, run.evidence, hits
+            for attempts, timeout in enumerate(ASSESSMENT_TIMEOUTS, start=1):
+                try:
+                    async with asyncio.timeout(timeout):
+                        proposal, model_name = await assess(
+                            self.agent, photo, run.evidence, hits
+                        )
+                    break
+                except Exception as error:  # noqa: BLE001 - Provider errors may contain raw evidence.
+                    logger.warning(
+                        "Triage assessment attempt %d failed (%s)",
+                        attempts,
+                        type(error).__name__,
                     )
-            except Exception as error:  # noqa: BLE001 - Provider errors may contain raw evidence.
-                logger.warning("Triage assessment failed (%s)", type(error).__name__)
+                    if attempts == len(
+                        ASSESSMENT_TIMEOUTS
+                    ) or not is_transient_assessment_error(error):
+                        break
+                    await asyncio.sleep(ASSESSMENT_RETRY_DELAY)
         await self.repo.record_trace(
             run.incident_id,
             run.run_id,
@@ -144,9 +189,10 @@ class Pipeline:
                 "domain": proposal.domain,
                 "proposed_priority": proposal.priority,
                 "model_name": model_name,
+                "attempts": attempts,
             }
             if proposal
-            else {"outcome": "assessment_unavailable"},
+            else {"outcome": "assessment_unavailable", "attempts": attempts},
         )
         return proposal
 

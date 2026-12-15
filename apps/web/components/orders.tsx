@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
-import { Activity, Camera, CheckCircle2, Clock3, RefreshCw, ShieldCheck, Timer, Wrench } from "lucide-react";
+import { Activity, Camera, CheckCircle2, Clock3, MessageCircle, RefreshCw, ShieldCheck, Timer, Wrench } from "lucide-react";
 import type { AcousticProfile, Incident, Priority, Role, WorkOrder, WorkOrderDetail, ZoneTag } from "@/lib/contracts";
 import { acknowledge, api, assignTechnician, completeWork, confirmZone, reviewIncident, simulateSlaBreach } from "@/lib/api";
 import { acousticPatternLabels } from "@/lib/audio";
@@ -174,7 +174,7 @@ export function OrderActions({order, tag, role, simulationEnabled, onChanged}: {
     </div>}
     {canComplete && <form className="repair-form" onSubmit={(event) => {event.preventDefault(); void run("complete");}}>
       <label>Repair note (optional)
-        <input type="text" value={repairNote} maxLength={240} disabled={!!busy} onChange={(event) => setRepairNote(event.target.value)}/>
+        <input type="text" placeholder="What did you fix?" value={repairNote} maxLength={240} disabled={!!busy} onChange={(event) => setRepairNote(event.target.value)}/>
       </label>
       <Button type="submit" disabled={!!busy}><CheckCircle2 size={16}/>Mark Repair Complete</Button>
     </form>}
@@ -231,6 +231,25 @@ export function whatsAppLink(order: Pick<WorkOrder, "id"|"display_code"|"priorit
 
 export type DetailTab = "operations" | "trace";
 
+function suggestedSpares(sopLines: string[], proposed: WorkOrder["parts"]) {
+  const normalize = (value: string) => value.trim().toLowerCase().replace(/\s+/g, " ");
+  const bullets = new Map<string, {text: string; numbers: Map<string, string>}>();
+  for (const text of sopLines) {
+    const key = normalize(text);
+    if (key && !bullets.has(key)) bullets.set(key, {text, numbers: new Map()});
+  }
+  const groundedLines = [...bullets.keys()];
+  for (const {name, part_number: number} of proposed) {
+    const nameKey = normalize(name);
+    const key = groundedLines.find(line => line.includes(nameKey)) ?? nameKey;
+    if (!key) continue;
+    const bullet = bullets.get(key) ?? {text: name, numbers: new Map()};
+    if (number && !key.includes(normalize(number))) bullet.numbers.set(normalize(number), number);
+    bullets.set(key, bullet);
+  }
+  return [...bullets.values()];
+}
+
 export function OrderDetail({order, role, tag, offset, onChanged, initialTab = "operations"}: {
   order: WorkOrder; role: Role; initialTab?: DetailTab; tag?: ZoneTag; offset?: number; onChanged?: (order?: WorkOrder) => void;
 }) {
@@ -252,6 +271,7 @@ export function OrderDetail({order, role, tag, offset, onChanged, initialTab = "
   const live = [order, detail, actionOrder].reduce<WorkOrder>((latest, candidate) =>
     candidate && Date.parse(candidate.updated_at) >= Date.parse(latest.updated_at) ? candidate : latest, order);
   const sops = detail?.grounded_sops ?? [];
+  const spares = suggestedSpares(sops.flatMap(sop => sop.common_spares), live.parts);
   const location = detail?.location;
   const demoLocation = location?.building_code === "demo" && zoneSeeds.some(zone => zone.id === live.zone_id);
   const observations = live.assessment?.observations ?? [];
@@ -315,17 +335,13 @@ export function OrderDetail({order, role, tag, offset, onChanged, initialTab = "
           ))}</ul> : <p className="muted">No grounded safety checklist.</p>}
         </div>
         <div><h4>Suggested Spares to Carry</h4>
-          {sops.some((sop) => sop.common_spares.length) && <ul>{sops.flatMap((sop) => sop.common_spares.map((item, index) =>
-            <li key={sop.chunk_id + index}>{item}</li>,
-          ))}</ul>}
-          {live.parts.length > 0 && <ul>{live.parts.map((part, index) => <li key={part.evidence_chunk_id + index}>
-            {part.name}{part.part_number && " · " + part.part_number}
-          </li>)}</ul>}
-          {live.part_disposition === "verify_on_site" && !sops.some(sop=>sop.common_spares.some(line=>/verify (suitability|compatibility) on site/i.test(line))) ? <p className="muted">Verify compatibility on site.</p>
-            : !sops.some((sop) => sop.common_spares.length) && !live.parts.length && <p className="muted">No spares recommended.</p>}
+          {spares.length > 0 && <ul>{spares.map(({text, numbers}) =>
+            <li key={text}>{text}{numbers.size > 0 && " · " + [...numbers.values()].join(", ")}</li>,
+          )}</ul>}
+          {live.part_disposition === "verify_on_site" && !spares.some(({text}) => /verify (suitability|compatibility) on site/i.test(text)) ? <p className="muted">Verify compatibility on site.</p>
+            : !spares.length && <p className="muted">No spares recommended.</p>}
         </div>
       </section>
-      {role==="technician" && <small className="muted">The facility manager verifies the completed work and closes the order.</small>}
       </div>
       <div className={role === "manager" ? "job-action-bar manager-actions" : "job-action-bar"}>
       <OrderActions order={live} tag={tag} role={role} simulationEnabled={detail?.can_simulate_sla_breach} onChanged={(next) => {
@@ -334,7 +350,9 @@ export function OrderDetail({order, role, tag, offset, onChanged, initialTab = "
         onChanged?.(next);
       }}/>
       {detail && (tag || role==="technician") && live.issued_at && <a className="button button-outline share-action" target="_blank" rel="noopener noreferrer"
-        href={whatsAppLink(live, detail.location ?? tag ?? zoneSeeds.find(z=>z.id===live.zone_id), title, sops.map(sop=>sop.citation_id), window.location.origin)}>Share via WhatsApp ↗</a>}
+        href={whatsAppLink(live, detail.location ?? tag ?? zoneSeeds.find(z=>z.id===live.zone_id), title, sops.map(sop=>sop.citation_id), window.location.origin)}>
+        <MessageCircle size={16} aria-hidden="true"/>Share via WhatsApp
+      </a>}
       </div>
     </div> : <div role="tabpanel" id={tabId + "panel-trace"} aria-labelledby={tabId + "trace"}>
       <AgentTrace key={live.id} id={live.id} model={detail?.model_name} sops={sops}/>
@@ -407,7 +425,11 @@ export function TechnicianOrders({specialty}:{specialty?:string} = {}) {
         <div><dt>Acknowledged / Completed</dt><dd>{activeJobs.filter(job=>job.acknowledged_at).length} / {completedJobs.length}</dd></div>
         {specialty && <div><dt>Specialty Domain</dt><dd>{trades[specialty] ?? (specialty==="Civil"?"Civil safety":specialty)}</dd></div>}
       </dl></section></aside>
-      {!loading && !error && !completed && !activeJobs.length && <article className="panel technician-empty"><CheckCircle2 size={24}/><p>{completedJobs.length > 0 ? "All caught up" : "Standing by"} — new jobs for your trade will appear here automatically.</p></article>}
+      {!loading && !error && !jobs.length && <article className="panel technician-empty">
+        {completed ? <Clock3 size={24}/> : <CheckCircle2 size={24}/>}
+        {completed ? <p>Resolved jobs will appear here with their repair details.</p>
+          : <p>{completedJobs.length > 0 ? "All caught up" : "Standing by"} — new jobs for your trade will appear here automatically.</p>}
+      </article>}
       {selected && <article className="panel job-detail" ref={panel} tabIndex={-1} aria-label="Selected job">
       <h2>{zoneSeeds.find(({id}) => id === selected.zone_id)?.label ?? "Assigned zone"}</h2>
       <OrderDetail tag={zoneSeeds.find(z=>z.id===selected.zone_id)} key={selected.id} order={selected} role="technician" onChanged={(next) => {

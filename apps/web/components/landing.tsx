@@ -251,11 +251,11 @@ export function Landing({demoRole}: {demoRole?: Role}) {
     <section id="preview" className="product-preview" tabIndex={-1}><h2>See a fault become a work order</h2>
       <div className="preview-pair">
         <figure className="preview-phone">
-          <div className="preview-frame"><Image src={phonePreview} width={1320} height={2868} sizes="(max-width: 800px) 240px, 216px" alt="Resident report form on a phone"/></div>
+          <div className="preview-frame"><Image src={phonePreview} width={1320} height={2868} sizes="220px" alt="Resident report form on a phone"/></div>
           <figcaption>1. Resident captures photo and sound</figcaption>
         </figure>
         <figure className="preview-desktop">
-          <div className="preview-frame"><Image src={workOrderPreview} width={1554} height={981} sizes="(max-width: 800px) 100vw, 820px" alt="Manager’s work order beside the building floorplan"/></div>
+          <div className="preview-frame"><Image src={workOrderPreview} width={1554} height={981} sizes="(max-width: 800px) 100vw, 704px" alt="Manager’s work order beside the building floorplan"/></div>
           <figcaption>2. Checked work order and live floorplan</figcaption>
         </figure>
       </div>

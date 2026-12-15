@@ -30,6 +30,7 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
   const [role, setRole] = useState(initialRole);
   const [trade,setTrade]=useState(initialTrade);
   const router = useRouter();
+  const [setupBusy,setSetupBusy] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   useEffect(() => {
     if (!menuOpen || !window.matchMedia) return;
@@ -88,6 +89,7 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
     }
   }
   const twin = role === "manager" && (view === "twin" || view === "trace");
+  const intakeRef=useRef<{startNew:()=>void}>(null);
   const reporter = role === "resident" || role === "guard";
   const reports = reporter && view === "reports";
   const intake = (reporter && !reports) || (role === "manager" && view === "intake");
@@ -152,7 +154,11 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
         <p>{view === "setup" ? "Configure your locations and shared maintenance team." : twin ? "Monitor facility conditions and act on live incidents." : intake ? "Capture evidence and tag the location to begin triage." : reports ? "Track the incidents you submitted." :
           role === "technician" ? (signedIn ? [userName,accountTrade?.replaceAll("_"," ")].filter(Boolean).join(" · ") : trade ? "Demo "+trade+" Technician · "+trade : "Review your assigned jobs.") : "Sign in to access your facility."}</p>
       </div>
-      {twin && <Button variant="outline" onClick={() => navigate("intake")}><Camera size={17}/>Report incident</Button>}
+      {view==="setup" && signedIn && role==="manager" && <Button variant="outline" disabled={setupBusy} onClick={()=>navigate("twin")}><MapPinned size={17}/>View Digital Twin</Button>}
+      {(twin || reports) && <Button variant="outline" onClick={() => {
+        if (reports) intakeRef.current?.startNew();
+        navigate("intake");
+      }}><Camera size={17}/>Report incident</Button>}
       </header>
       {error && !menuOpen && <p role="alert" className="error">{error}</p>}
       <div className="workspace-content" ref={content}>
@@ -160,9 +166,11 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
         {view === "setup" && showVerification && <p className="verification-banner" role="status">
           <CheckCircle2 size={19} aria-hidden="true"/>Email verified! Add your first building zone below to activate your Digital Twin.
         </p>}
-        {view==="setup" && role==="manager" && signedIn && <FacilitySetup slug={facilitySlug} onTwin={()=>navigate("twin")}/>}
+        {view==="setup" && role==="manager" && signedIn && <FacilitySetup slug={facilitySlug} onBusyChange={setSetupBusy}/>}
         {(reporter || intake) && <div hidden={reports}><Intake
           key={role}
+          ref={intakeRef}
+          onViewReports={reporter ? () => navigate("reports") : undefined}
           demo={!signedIn}
           onSubmitted={reporter && !signedIn ? (id, zone) => useDemoReports.getState().remember(role, id, zone) : undefined}
           onConfigure={signedIn && role === "manager" ? () => navigate("setup") : undefined}

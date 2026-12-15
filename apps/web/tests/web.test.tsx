@@ -155,7 +155,8 @@ describe("phone evidence", () => {
     fireEvent.change(screen.getByLabelText("Field note"),{target:{value:"  Pump hums  "}});
     fireEvent.click(screen.getByRole("button", {name: "Submit report"}));
     await screen.findByText("Report received");
-    expect(screen.getAllByText("Awaiting manager review")).toHaveLength(2);
+    expect(screen.getByText("Saved for manager review")).toBeTruthy();
+    expect(screen.queryByText("Unavailable", {exact:true})).toBeNull();
     const [url, init] = request.mock.calls[0];
     const body = init?.body as FormData;
     expect(url).toBe("/api/backend/reports");
@@ -337,6 +338,21 @@ describe("manager and technician actions", () => {
     expect(screen.queryByRole("button", {name: "Assign Technician"})).toBeNull();
   });
 
+  it("shows one spares bullet when proposed and SOP spares overlap", async () => {
+    const text = "Correct-size filter, approved temperature sensor";
+    const withParts = {...order, parts: [
+      {name:"CORRECT-SIZE FILTER", part_number:null, evidence_chunk_id:"chunk"},
+      {name:"Approved temperature sensor", part_number:"TS-10", evidence_chunk_id:"chunk"},
+    ]};
+    request.mockResolvedValue(Response.json({...withParts, grounded_sops:[
+      {chunk_id:"chunk", safety:[], common_spares:[text, text.toUpperCase()]},
+    ]}));
+    render(<OrderDetail order={withParts} role="manager"/>);
+    const spares = screen.getByRole("heading",{name:"Suggested Spares to Carry"}).parentElement!;
+    await within(spares).findByText(text + " · TS-10");
+    expect(within(spares).getAllByRole("listitem")).toHaveLength(1);
+  });
+
   it.each(["resident", "guard"] as const)("shows a signed-in %s their reports without opening the twin", async role => {
     request.mockImplementation(async url => String(url).includes("reports/mine?") ? Response.json([
       {incident_id: incidentId, location: {...zone, label: "South riser"}, reported_at: order.reported_at, status: "repair_complete"},
@@ -345,7 +361,7 @@ describe("manager and technician actions", () => {
     fireEvent.click(screen.getByRole("button", {name: "My Reports"}));
     expect(screen.getByRole("heading", {name: "My Reports"})).toBeTruthy();
     expect(await screen.findByText("South riser")).toBeTruthy();
-    expect(screen.getByText("Repair Complete")).toBeTruthy();
+    expect(screen.getByText("Repair Complete").getAttribute("aria-current")).toBe("step");
     expect(screen.queryByRole("button", {name: "Digital Twin"})).toBeNull();
     expect(request.mock.calls.some(([url]) => String(url).includes("twin/"))).toBe(false);
   });
@@ -361,18 +377,31 @@ describe("manager and technician actions", () => {
     choose("Zone", zone.label);
     fireEvent.click(screen.getByRole("button", {name:"Submit report"}));
     await screen.findByText("Report received");
-    fireEvent.click(screen.getByRole("button", {name:"My Reports"}));
+    fireEvent.click(within(screen.getByText("Report received").parentElement!).getByRole("button", {name:"My Reports"}));
     const list = within(screen.getByRole("region", {name:"Your submitted incidents"}));
-    expect(await list.findByText("Resolved")).toBeTruthy();
+    expect((await list.findByText("Resolved")).getAttribute("aria-current")).toBe("step");
+    expect(list.getByText(/Demo Building .* Basement/)).toBeTruthy();
+    expect(list.getByText("P1")).toBeTruthy();
     expect(list.getByText(zone.label)).toBeTruthy();
     expect(screen.queryByRole("button", {name:"Digital Twin"})).toBeNull();
     expect(request).toHaveBeenCalledWith("/api/backend/incidents/" + incidentId + "/progress", expect.anything());
     expect(request.mock.calls.some(([url]) => /twin\/|traces|work-orders/.test(String(url)))).toBe(false);
+    fireEvent.click(screen.getByRole("button",{name:"Report incident"}));
+    expect(screen.getByRole("button",{name:"Submit report"})).toBeTruthy();
     view.unmount();
     render(<Workspace initialRole={role === "guard" ? "resident" : "guard"} available={[]}/>);
     fireEvent.click(screen.getByRole("button", {name:"My Reports"}));
     expect(await screen.findByText("No reports submitted yet.")).toBeTruthy();
     useDemoReports.getState().clear();
+  });
+
+  it("shows an empty detail panel for each technician queue", async () => {
+    request.mockImplementation(async () => Response.json([]));
+    render(<Workspace initialRole="technician" available={[]}/>);
+    await screen.findByText(/Standing by/);
+    fireEvent.click(screen.getByRole("button", {name:"Completed (0)"}));
+    expect(screen.getByText(/Resolved jobs will appear here/)).toBeTruthy();
+    expect(screen.queryByText(/Standing by/)).toBeNull();
   });
 
   it("shows one Resolved badge in a completed technician job and keeps manager actions private", async () => {
