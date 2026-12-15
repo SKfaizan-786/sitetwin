@@ -9,7 +9,7 @@ import {formError} from "@/lib/form-validation";
 import {Button} from "./ui/button";
 import {PasswordField} from "./password-field";
 
-import { Copy, Share2 } from "lucide-react";
+import { Copy, MessageCircle } from "lucide-react";
 import {zoneIcons,zoneDomain} from "./floor-plan";
 
 const tradeLabels:Record<string,string>={electrical_motor:"Electrician",plumbing:"Plumber",hvac_ac:"HVAC Technician",civil_safety:"Civil Safety"};
@@ -92,7 +92,7 @@ export function FacilitySetup({onBusyChange,slug}:{slug?:string;onBusyChange?:(b
       <div className="button-row"><Button variant="outline" onClick={()=>shareSignIn("copy")}>
         <Copy size={15}/>Copy sign-in details</Button>
         {!copyOnly && <Button variant="outline" onClick={()=>shareSignIn("share")}>
-          <Share2 size={15}/>Share via WhatsApp</Button>}
+          <MessageCircle size={16} aria-hidden="true"/>Share via WhatsApp</Button>}
         <Button variant="ghost" onClick={()=>setInvitation(null)}>Dismiss</Button></div></div>}
     {(step==="zones" || addingTechnician) && <form key={step} className="intake-form" noValidate onSubmit={submit}><fieldset disabled={busy}>
     <h2>{step==="zones"?"Add a zone":"Add a technician"}</h2>

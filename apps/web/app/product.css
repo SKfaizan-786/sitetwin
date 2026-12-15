@@ -311,11 +311,31 @@ button.quick-step:hover {background:#e3eddd;}
 }
 .job-list .floor-filters {margin:.25rem 0;}
 .job-detail:focus-visible,.member-scroll:focus-visible {outline:3px solid var(--focus-border);outline-offset:3px;}
-.job-detail .job-action-bar {background:var(--paper);min-height:3.6rem;}
-.job-detail .order-actions:has(> .button-row:only-child:empty),.job-detail .button-row:empty {display:none;}
-.job-detail .order-actions:has(.repair-form) {flex:1 1 24rem;min-width:0;}
-.job-detail .repair-form label {flex:1 1 9rem;min-width:0;}
-.job-detail .share-action {margin-left:auto;}
+@media (min-width:768px) {
+  .job-detail .incident-evidence:has(.incident-photo) {align-items:stretch;}
+  .job-detail .incident-photo {
+    /* Size the row from the audio panel, independent of the original photo dimensions. */
+    contain:size;min-height:200px;max-height:none;
+  }
+  .job-detail .incident-photo + .acoustic-signature {display:flex;flex-direction:column;justify-content:center;}
+  .job-detail .acoustic-signature .code-badge {align-self:flex-start;}
+}
+.job-detail .job-action-bar {container:job-actions / inline-size;background:var(--paper);align-items:end;}
+.job-detail .order-actions {display:contents;}
+.job-detail .button-row:empty {display:none;}
+.job-detail .order-actions > [role=status] {order:-1;flex:1 0 100%;overflow-wrap:anywhere;}
+.job-detail .repair-form {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.65rem;flex:1;min-width:0;}
+.job-detail .repair-form label {min-width:0;}
+.job-detail .job-action-bar :is(.button,input) {min-height:44px;border-radius:.55rem;font-size:.875rem;}
+.job-detail .share-action {margin-left:auto;text-decoration:none;}
+@container job-actions (34rem <= width < 40rem) {
+  .job-detail .job-action-bar .button {padding-inline:.55rem;font-size:.83rem;}
+}
+@container job-actions (width < 34rem) {
+  .job-detail .repair-form {grid-template-columns:minmax(0,1fr);flex-basis:100%;}
+  .job-detail .job-action-bar :is(.button-row,.button) {width:100%;}
+  .job-detail .repair-form input {font-size:1rem;}
+}
 @media (min-width:1024px) {
   .jobs-main .workspace-content {overflow:clip;}
   .tech-orders {
@@ -410,7 +430,23 @@ button.quick-step:hover {background:#e3eddd;}
 .activity-item small,.my-reports small,.my-reports time {display:block;color:var(--muted);}
 .activity-item time,.my-reports time {font-size:.75rem;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums;}
 .my-reports {max-width:48rem;}
-.my-reports li {display:flex;justify-content:space-between;align-items:start;gap:.7rem;padding:.65rem 0;border-bottom:1px solid var(--edge);}
+.my-reports ul {display:grid;gap:.85rem;}
+.submitted-report {overflow-wrap:anywhere;}
+.report-card-heading,.report-meta {display:flex;flex-wrap:wrap;align-items:center;gap:.4rem .65rem;}
+.report-card-heading {justify-content:space-between;}
+.report-meta {margin-top:.4rem;color:var(--muted);font-size:.85rem;}
+.report-stages {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));list-style:none;margin:1rem 0 0;padding:0;}
+.report-stages li {position:relative;text-align:center;font-size:.78rem;line-height:1.3;color:var(--muted);}
+.report-stages li + li::before {content:"";position:absolute;top:8px;right:50%;width:100%;height:2px;background:var(--edge);}
+.report-stages li > span {position:relative;z-index:1;display:grid;place-items:center;margin:0 auto .45rem;width:18px;height:18px;border-radius:50%;background:white;border:2px solid var(--edge);}
+.report-stages [data-reached=true] {color:var(--forest);}
+.report-stages li[data-reached=true]::before,.report-stages [data-reached=true] > span {background:var(--forest);border-color:var(--forest);color:white;}
+.report-stages [aria-current] {font-weight:700;}
+.report-stages [aria-current] > span {box-shadow:0 0 0 4px #e4f2de;}
+@media (width < 480px) {
+  .report-stages li {font-size:.7rem;}
+  .report-stages {margin-inline:-.5rem;}
+}
 .my-reports .button-row {margin-top:.75rem;}
 .password-actions {display:flex;justify-content:flex-end;flex-wrap:wrap;gap:.65rem;margin-top:.25rem;}
 .password-success {display:flex;align-items:center;gap:.5rem;padding:.7rem .85rem;border-radius:.55rem;background:#e4f2de;border:1px solid #b6d4b5;color:#28563e;font-weight:600;font-size:.9rem;}

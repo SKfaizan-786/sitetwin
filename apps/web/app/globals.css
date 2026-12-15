@@ -168,14 +168,18 @@ progress { width: 100%; accent-color: #466b32; }
 .photo-note, .photo-note + .acoustic-signature { grid-column: 1/-1; }
 .photo-note svg { flex: none; }
 .incident-photo { display: block; width: 100%; max-height: 206px; object-fit: contain; border-radius: .45rem; background: #eef3ed; }
+@media (width < 768px) {
+  .incident-evidence { grid-template-columns: minmax(0, 1fr); }
+  .incident-photo { max-height: none; }
+}
 .acoustic-signature { padding: .55rem; background: #eef4ee; border-radius: .45rem; font-size: .85rem; }
 .acoustic-metrics { display: flex; flex-wrap: wrap; gap: .25rem .75rem; margin-top: .35rem; }
 .acoustic-metrics dt { color: var(--muted); font-size: .76rem; }
 .acoustic-metrics dd { font-variant-numeric: tabular-nums; font-weight: 630; }
 .acoustic-bands { margin: .45rem 0; }
-.acoustic-bands label { display: grid; grid-template-columns: 2rem 1fr 2rem; gap: .25rem; align-items: center; font-size: .72rem; }
+.acoustic-bands label { display: grid; grid-template-columns: 2rem 1fr 3rem; gap: .25rem; align-items: center; font-size: .72rem; }
 .acoustic-bands meter { width: 100%; min-width: 1rem; }
-.acoustic-bands small { text-align: end; }
+.acoustic-bands small { white-space: nowrap; text-align: end; }
 .diagnosis ul { padding-left: 1.1rem; list-style: disc; }
 .diagnosis .safety-checklist { padding-left: 0; list-style: none; }
 .safety-checklist li { display: flex; align-items: start; gap: .45rem; }
@@ -199,7 +203,6 @@ progress { width: 100%; accent-color: #466b32; }
 @media (max-width: 1050px) { .dashboard-grid { grid-template-columns: 1fr; } }
 @media (max-width: 720px) {
   .metrics { grid-template-columns: repeat(2,minmax(0,1fr)); }
-  .incident-evidence:has(.incident-photo) { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
   .diagnosis-grid { grid-template-columns: minmax(0, 1fr); }
   .map-panel { padding: .75rem; overflow-x: auto; }
   .floor-plan { min-width: 420px; }

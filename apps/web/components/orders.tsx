@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
-import { Activity, Camera, CheckCircle2, Clock3, RefreshCw, ShieldCheck, Timer, Wrench } from "lucide-react";
+import { Activity, Camera, CheckCircle2, Clock3, MessageCircle, RefreshCw, ShieldCheck, Timer, Wrench } from "lucide-react";
 import type { AcousticProfile, Incident, Priority, Role, WorkOrder, WorkOrderDetail, ZoneTag } from "@/lib/contracts";
 import { acknowledge, api, assignTechnician, completeWork, confirmZone, reviewIncident, simulateSlaBreach } from "@/lib/api";
 import { acousticPatternLabels } from "@/lib/audio";
@@ -174,7 +174,7 @@ export function OrderActions({order, tag, role, simulationEnabled, onChanged}: {
     </div>}
     {canComplete && <form className="repair-form" onSubmit={(event) => {event.preventDefault(); void run("complete");}}>
       <label>Repair note (optional)
-        <input type="text" value={repairNote} maxLength={240} disabled={!!busy} onChange={(event) => setRepairNote(event.target.value)}/>
+        <input type="text" placeholder="What did you fix?" value={repairNote} maxLength={240} disabled={!!busy} onChange={(event) => setRepairNote(event.target.value)}/>
       </label>
       <Button type="submit" disabled={!!busy}><CheckCircle2 size={16}/>Mark Repair Complete</Button>
     </form>}
@@ -342,7 +342,6 @@ export function OrderDetail({order, role, tag, offset, onChanged, initialTab = "
             : !spares.length && <p className="muted">No spares recommended.</p>}
         </div>
       </section>
-      {role==="technician" && <small className="muted">The facility manager verifies the completed work and closes the order.</small>}
       </div>
       <div className={role === "manager" ? "job-action-bar manager-actions" : "job-action-bar"}>
       <OrderActions order={live} tag={tag} role={role} simulationEnabled={detail?.can_simulate_sla_breach} onChanged={(next) => {
@@ -351,7 +350,9 @@ export function OrderDetail({order, role, tag, offset, onChanged, initialTab = "
         onChanged?.(next);
       }}/>
       {detail && (tag || role==="technician") && live.issued_at && <a className="button button-outline share-action" target="_blank" rel="noopener noreferrer"
-        href={whatsAppLink(live, detail.location ?? tag ?? zoneSeeds.find(z=>z.id===live.zone_id), title, sops.map(sop=>sop.citation_id), window.location.origin)}>Share via WhatsApp ↗</a>}
+        href={whatsAppLink(live, detail.location ?? tag ?? zoneSeeds.find(z=>z.id===live.zone_id), title, sops.map(sop=>sop.citation_id), window.location.origin)}>
+        <MessageCircle size={16} aria-hidden="true"/>Share via WhatsApp
+      </a>}
       </div>
     </div> : <div role="tabpanel" id={tabId + "panel-trace"} aria-labelledby={tabId + "trace"}>
       <AgentTrace key={live.id} id={live.id} model={detail?.model_name} sops={sops}/>
@@ -424,7 +425,11 @@ export function TechnicianOrders({specialty}:{specialty?:string} = {}) {
         <div><dt>Acknowledged / Completed</dt><dd>{activeJobs.filter(job=>job.acknowledged_at).length} / {completedJobs.length}</dd></div>
         {specialty && <div><dt>Specialty Domain</dt><dd>{trades[specialty] ?? (specialty==="Civil"?"Civil safety":specialty)}</dd></div>}
       </dl></section></aside>
-      {!loading && !error && !completed && !activeJobs.length && <article className="panel technician-empty"><CheckCircle2 size={24}/><p>{completedJobs.length > 0 ? "All caught up" : "Standing by"} — new jobs for your trade will appear here automatically.</p></article>}
+      {!loading && !error && !jobs.length && <article className="panel technician-empty">
+        {completed ? <Clock3 size={24}/> : <CheckCircle2 size={24}/>}
+        {completed ? <p>Resolved jobs will appear here with their repair details.</p>
+          : <p>{completedJobs.length > 0 ? "All caught up" : "Standing by"} — new jobs for your trade will appear here automatically.</p>}
+      </article>}
       {selected && <article className="panel job-detail" ref={panel} tabIndex={-1} aria-label="Selected job">
       <h2>{zoneSeeds.find(({id}) => id === selected.zone_id)?.label ?? "Assigned zone"}</h2>
       <OrderDetail tag={zoneSeeds.find(z=>z.id===selected.zone_id)} key={selected.id} order={selected} role="technician" onChanged={(next) => {

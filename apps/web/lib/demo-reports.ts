@@ -40,10 +40,10 @@ export async function demoReportPage(role: DemoReporter, offset: number, limit: 
     const {report} = await api<TriageProgress>("incidents/" + row.id + "/progress", {signal});
     const status = report.status;
     return {
-      incident_id: row.id, location, reported_at: row.submitted,
+      incident_id: row.id, location, reported_at: row.submitted, priority: report.priority,
       status: status === "dismissed" ? "closed"
         : status === "assigned" || status === "acknowledged" || status === "resolved" ? status : "reported",
-    } satisfies ReporterIncident;
+    } satisfies ReporterIncident & Pick<TriageProgress["report"], "priority">;
   }));
   return {
     rows: results.flatMap(result => result.status === "fulfilled" ? [result.value] : []),

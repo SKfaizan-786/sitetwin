@@ -89,6 +89,7 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
     }
   }
   const twin = role === "manager" && (view === "twin" || view === "trace");
+  const intakeRef=useRef<{startNew:()=>void}>(null);
   const reporter = role === "resident" || role === "guard";
   const reports = reporter && view === "reports";
   const intake = (reporter && !reports) || (role === "manager" && view === "intake");
@@ -154,7 +155,10 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
           role === "technician" ? (signedIn ? [userName,accountTrade?.replaceAll("_"," ")].filter(Boolean).join(" · ") : trade ? "Demo "+trade+" Technician · "+trade : "Review your assigned jobs.") : "Sign in to access your facility."}</p>
       </div>
       {view==="setup" && signedIn && role==="manager" && <Button variant="outline" disabled={setupBusy} onClick={()=>navigate("twin")}><MapPinned size={17}/>View Digital Twin</Button>}
-      {twin && <Button variant="outline" onClick={() => navigate("intake")}><Camera size={17}/>Report incident</Button>}
+      {(twin || reports) && <Button variant="outline" onClick={() => {
+        if (reports) intakeRef.current?.startNew();
+        navigate("intake");
+      }}><Camera size={17}/>Report incident</Button>}
       </header>
       {error && !menuOpen && <p role="alert" className="error">{error}</p>}
       <div className="workspace-content" ref={content}>
@@ -165,6 +169,8 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
         {view==="setup" && role==="manager" && signedIn && <FacilitySetup slug={facilitySlug} onBusyChange={setSetupBusy}/>}
         {(reporter || intake) && <div hidden={reports}><Intake
           key={role}
+          ref={intakeRef}
+          onViewReports={reporter ? () => navigate("reports") : undefined}
           demo={!signedIn}
           onSubmitted={reporter && !signedIn ? (id, zone) => useDemoReports.getState().remember(role, id, zone) : undefined}
           onConfigure={signedIn && role === "manager" ? () => navigate("setup") : undefined}
