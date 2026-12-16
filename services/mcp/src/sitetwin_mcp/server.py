@@ -9,7 +9,7 @@ from fastmcp.server.auth import AccessToken, TokenVerifier
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools.tool import Tool, ToolResult
 from mcp.types import CallToolRequestParams
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from sitetwin_contracts.mcp import (
     AssignTechnicianIn,
@@ -44,14 +44,22 @@ class PrivateTokenVerifier(TokenVerifier):
 
 
 class ToolValidation(Middleware):
+    def __init__(self, request_models: dict[str, type[BaseModel]]) -> None:
+        self.request_models = request_models
+
     async def on_call_tool(
         self,
         context: MiddlewareContext[CallToolRequestParams],
         call_next: CallNext[CallToolRequestParams, ToolResult],
     ) -> ToolResult:
-        if (context.message.arguments or {}).keys() != {"request"}:
+        arguments = context.message.arguments or {}
+        if arguments.keys() != {"request"}:
             raise ToolError("INVALID_INPUT")
         try:
+            model = self.request_models.get(context.message.name)
+            if model is not None:
+                # Reject invalid input before FastMCP logs Pydantic error details.
+                model.model_validate(arguments["request"])
             return await call_next(context)
         except ValidationError:
             raise ToolError("INVALID_INPUT") from None
@@ -76,11 +84,12 @@ async def invoke(
 def build_server(
     orders: OrderOperations, retrieval: SopRetrieval, *, bearer_token: str | None = None
 ) -> FastMCP:
+    request_models: dict[str, type[BaseModel]] = {}
     server = FastMCP(
         "SiteTwin",
         auth=PrivateTokenVerifier(bearer_token) if bearer_token else None,
-        middleware=[ToolValidation()],
-        # Pydantic validation runs inside middleware so messages can be sanitized.
+        middleware=[ToolValidation(request_models)],
+        # Validate in the middleware to preserve sanitized tool errors.
         strict_input_validation=False,
     )
 
@@ -114,6 +123,7 @@ def build_server(
         escalate_sla,
     ):
         hints = get_type_hints(operation)
+        request_models[operation.__name__] = hints["request"]
         tool = Tool.from_function(
             operation,
             output_schema=hints["return"].model_json_schema(mode="serialization"),

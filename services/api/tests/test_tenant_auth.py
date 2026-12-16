@@ -1,6 +1,7 @@
 import asyncio
 import json
 from datetime import UTC, datetime, timedelta
+from urllib.parse import urlparse
 from uuid import UUID, uuid4
 
 import httpx
@@ -228,6 +229,133 @@ async def test_custom_zones_and_technician_onboarding(live):
             )
             == 1
         )
+
+
+async def test_delete_zone_requires_manager_and_preserves_history(live, db, photo):
+    client, _, sessions, _, _ = live
+    east, _ = await signup(client, "delete-east")
+    west, _ = await signup(client, "delete-west")
+    zone = await add_zone(client, east, "Protected")
+    empty = await add_zone(client, east, "Empty", ZONE | {"zone_code": "empty"})
+    tech, _ = await add_tech(client, east, "delete")
+    path = f"{FACILITY}/zones/{zone['id']}"
+    assert (await client.delete(path, headers=west)).status_code == 404
+    assert (await client.delete(path, headers=tech)).status_code == 403
+    assert (await client.delete(path, headers=auth("manager"))).status_code == 403
+    report = fields() | ZONE
+    assert (
+        await client.post(REPORTS, headers=east, json=json_report(report, photo))
+    ).status_code == 200
+    assert (await client.delete(path, headers=east)).status_code == 409
+    async with sessions.begin() as session:
+        order = await session.get(WorkOrder, UUID(report["incident_id"]))
+        assert order is not None
+        order.status = "needs_review"
+    reply = await client.delete(path, headers=east)
+    assert reply.status_code == 409
+    assert (
+        reply.json()["detail"]
+        == "Cannot delete a zone that has existing incident history."
+    )
+    empty_path = f"{FACILITY}/zones/{empty['id']}"
+    assert (await client.delete(empty_path, headers=east)).status_code == 204
+    assert (await client.delete(empty_path, headers=east)).status_code == 404
+
+
+async def test_delete_account_verifies_password_and_revokes_sessions(live):
+    client, _, sessions, _, _ = live
+    manager, _ = await signup(client, "account-delete")
+    tech, roster = await add_tech(client, manager, "account-delete")
+    path = f"{AUTH}/me"
+    second, _ = await login(client, roster["email"])
+    assert (
+        await client.request(
+            "DELETE", path, headers=tech, json={"current_password": "wrong"}
+        )
+    ).status_code == 400
+    assert (await client.get(path, headers=tech)).status_code == 200
+    for headers, status in [(auth("resident"), 403), (manager, 409), (tech, 204)]:
+        reply = await client.request(
+            "DELETE", path, headers=headers, json={"current_password": PASSWORD}
+        )
+        assert reply.status_code == status, reply.text
+        if status == 409:
+            assert (
+                reply.json()["detail"]
+                == "Transfer management before deleting your account."
+            )
+    for headers in (tech, second):
+        assert (await client.get(path, headers=headers)).status_code == 401
+    async with sessions() as session:
+        technician = await session.get(Technician, UUID(roster["id"]))
+        assert (
+            technician is not None
+            and not technician.active
+            and technician.email is None
+        )
+    assert (await client.get(path, headers=manager)).status_code == 200
+
+
+async def test_concurrent_manager_deletions_preserve_both_accounts_and_history(
+    live, photo
+):
+    client, _, sessions, _, _ = live
+    first, facility = await signup(client, "concurrent-delete")
+    other_email = "second-delete@example.com"
+    async with sessions.begin() as session:
+        owner = await session.scalar(
+            select(User).where(User.facility_id == UUID(facility["id"]))
+        )
+        assert owner is not None
+        session.add(
+            User(
+                id=uuid4(),
+                facility_id=owner.facility_id,
+                name="Second Manager",
+                email=other_email,
+                password_hash=owner.password_hash,
+                role="manager",
+            )
+        )
+    second, _ = await login(client, other_email)
+    await add_zone(client, first, "History")
+    for headers in (first, second):
+        report = fields() | ZONE
+        assert (
+            await client.post(REPORTS, headers=headers, json=json_report(report, photo))
+        ).status_code == 200
+    async with (
+        client.stream("GET", STREAM, headers=first) as first_stream,
+        client.stream("GET", STREAM, headers=second) as second_stream,
+    ):
+        streams = (first_stream.aiter_lines(), second_stream.aiter_lines())
+        for lines in streams:
+            await next_event(lines, "snapshot")
+        replies = await asyncio.gather(
+            *(
+                client.request(
+                    "DELETE",
+                    f"{AUTH}/me",
+                    headers=headers,
+                    json={"current_password": PASSWORD},
+                )
+                for headers in (first, second)
+            )
+        )
+        assert [reply.status_code for reply in replies] == [409, 409]
+    async with sessions() as session:
+        facility_id = UUID(facility["id"])
+        managers = await session.scalars(
+            select(User.id).where(
+                User.facility_id == facility_id, User.role == "manager"
+            )
+        )
+        refs = await session.scalars(
+            select(WorkOrder.reporter_ref).where(WorkOrder.facility_id == facility_id)
+        )
+        expected = sorted(str(manager) for manager in managers)
+        assert len(expected) == 2
+        assert sorted(refs) == expected
 
 
 async def test_orders_and_sse_stay_in_the_authenticated_facility(live, photo):
@@ -478,10 +606,10 @@ async def test_resend_notifications_follow_committed_assignment_and_escalation(
     assert "East pump motor" in assignment["text"]
     assert "Severity: P1" in assignment["text"]
     assert "SOP: SOP-ELEC-01" in assignment["text"]
-    assert (
-        "My Assigned Jobs" in assignment["text"]
-        and "https://app.example.com/" in assignment["text"]
-    )
+    assert "My Assigned Jobs" in assignment["text"]
+    link = urlparse(assignment["text"].splitlines()[-1])
+    assert (link.scheme, link.netloc, link.path) == ("https", "app.example.com", "/")
+    assert not (link.params or link.query or link.fragment)
     managers = [
         email["to"][0]
         for email in messages
@@ -934,3 +1062,148 @@ async def test_change_password_for_quick_add_account(live):
                 f"{AUTH}/login", json={"email": tech["email"], "password": password}
             )
         ).status_code == status
+
+
+async def test_transfer_management(live):
+    client, *_ = live
+    manager, facility = await signup(client, "handoff")
+    path = f"{FACILITY}/transfer-management"
+
+    async def join(slug):
+        response = await client.post(
+            f"{AUTH}/join",
+            json={
+                "name": "Synthetic Guard",
+                "role": "guard",
+                "facility_slug": slug,
+                "email": f"guard-{slug}@example.com",
+                "password": PASSWORD,
+            },
+        )
+        assert response.status_code == 201
+        return response.json()["user"]["id"], bearer(response.json()["access_token"])
+
+    member_id, guard = await join("handoff")
+    await signup(client, "elsewhere")
+    foreign_id, _ = await join("elsewhere")
+    body = {"current_password": PASSWORD, "successor_id": member_id}
+    async with client.stream("GET", STREAM, headers=manager) as stream:
+        lines = stream.aiter_lines()
+        await next_event(lines, "snapshot")
+        for headers, payload, status in [
+            (auth("manager"), body, 403),
+            (guard, body, 403),
+            (manager, body | {"current_password": "wrong"}, 400),
+            (manager, body | {"successor_id": foreign_id}, 409),
+            (manager, body, 204),
+        ]:
+            response = await client.post(path, headers=headers, json=payload)
+            assert response.status_code == status, response.text
+        async with asyncio.timeout(5):
+            assert [line async for line in lines if line] == []
+    for old in (manager, guard):
+        assert (await client.get(f"{AUTH}/me", headers=old)).status_code == 401
+    former, profile = await login(client, "manager-handoff@example.com")
+    assert profile["role"] == "resident"
+    assert (await client.get(f"{FACILITY}/members", headers=former)).status_code == 403
+    new, profile = await login(client, "guard-handoff@example.com")
+    assert profile["role"] == "manager" and profile["facility"] == facility
+    assert (await client.get(f"{FACILITY}/members", headers=new)).status_code == 200
+    response = await client.request(
+        "DELETE", f"{AUTH}/me", headers=former, json={"current_password": PASSWORD}
+    )
+    assert response.status_code == 204
+    assert (await client.get(f"{FACILITY}/members", headers=new)).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "status", ["open", "assigned", "acknowledged", "completed", "resolved"]
+)
+async def test_technician_deletion_preserves_assigned_work(live, status):
+    client, _, sessions, _, _ = live
+    manager, facility = await signup(client, "roster-history")
+    headers, roster = await add_tech(client, manager, "roster-history")
+    zone = await add_zone(client, manager, "Synthetic pump room")
+    order_id, tech_id = uuid4(), UUID(roster["id"])
+    completed = status == "completed"
+    may_delete = completed or status == "resolved"
+    async with sessions.begin() as session:
+        session.add(
+            WorkOrder(
+                id=order_id,
+                facility_id=UUID(facility["id"]),
+                zone_id=UUID(zone["id"]),
+                technician_id=tech_id,
+                status="acknowledged" if completed else status,
+                repair_completed_at=datetime.now(UTC) if completed else None,
+                evidence={},
+                reporter_ref="synthetic-reporter",
+            )
+        )
+
+    response = await client.request(
+        "DELETE", f"{AUTH}/me", headers=headers, json={"current_password": PASSWORD}
+    )
+    assert response.status_code == (204 if may_delete else 409), response.text
+    if not may_delete:
+        assert response.json()["detail"] == (
+            "Cannot delete account while you have active assigned work orders. "
+            "Complete them or contact your facility manager first."
+        )
+    profile = await client.get(f"{AUTH}/me", headers=headers)
+    assert profile.status_code == (401 if may_delete else 200)
+    async with sessions() as session:
+        technician = await session.get(Technician, tech_id)
+        assert technician is not None and technician.active is not may_delete
+        assert technician.email == (None if may_delete else roster["email"])
+        order = await session.get(WorkOrder, order_id)
+        assert order is not None and order.technician_id == tech_id
+        assert order.status == ("acknowledged" if completed else status)
+        assert (order.repair_completed_at is not None) == completed
+
+
+async def test_my_reports_preserves_ownership_after_management_transfer(live, photo):
+    client, *_ = live
+    manager, _ = await signup(client, "report-handoff")
+    await add_zone(client, manager, "Transfer report location")
+
+    report = await client.post(
+        REPORTS, headers=manager, json=json_report(fields() | ZONE, photo)
+    )
+    assert report.status_code == 200, report.text
+    incident_id = report.json()["incident_id"]
+
+    async def join(email):
+        response = await client.post(
+            f"{AUTH}/join",
+            json={
+                "name": "Synthetic Resident",
+                "email": email,
+                "password": PASSWORD,
+                "role": "resident",
+                "facility_slug": "report-handoff",
+            },
+        )
+        assert response.status_code == 201, response.text
+        data = response.json()
+        return data["user"]["id"], bearer(data["access_token"])
+
+    successor_id, _ = await join("successor@example.com")
+    _, neighbor = await join("neighbor@example.com")
+    transfer = await client.post(
+        f"{FACILITY}/transfer-management",
+        headers=manager,
+        json={"successor_id": successor_id, "current_password": PASSWORD},
+    )
+    assert transfer.status_code == 204, transfer.text
+    former_manager, profile = await login(client, "manager-report-handoff@example.com")
+    assert profile["role"] == "resident"
+
+    path = f"{REPORTS}/mine"
+    own_reports = await client.get(path, headers=former_manager)
+    assert own_reports.status_code == 200, own_reports.text
+    assert [row["incident_id"] for row in own_reports.json()] == [incident_id]
+    for headers in (neighbor, auth("resident"), auth("guard")):
+        other_reports = await client.get(path, headers=headers)
+        assert other_reports.status_code == 200, other_reports.text
+        assert other_reports.json() == []

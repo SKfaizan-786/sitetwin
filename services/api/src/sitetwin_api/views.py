@@ -28,6 +28,7 @@ from sitetwin_facility_db.models import (
     AgentTrace,
     SopChunk,
     Technician,
+    User,
     WorkOrder,
     Zone,
 )
@@ -342,7 +343,11 @@ class ReadViews:
         self.repo = repo
 
     async def snapshot(
-        self, facility_id: UUID, *, include_orders: bool = True
+        self,
+        facility_id: UUID,
+        *,
+        include_orders: bool = True,
+        manager_id: UUID | None = None,
     ) -> Snapshot:
         statuses = (
             WorkOrder.status.not_in(("resolved", "dismissed"))
@@ -352,6 +357,16 @@ class ReadViews:
             )
         )
         async with self.repo.sessions() as session:
+            if manager_id is not None:
+                manager = await session.scalar(
+                    select(User.id).where(
+                        User.id == manager_id,
+                        User.facility_id == facility_id,
+                        User.role == "manager",
+                    )
+                )
+                if manager is None:
+                    raise MissingRecord
             now = await self.repo.now(session)
             rows = await session.execute(
                 select(Zone, WorkOrder)
@@ -390,6 +405,7 @@ class ReadViews:
     async def reporter_incidents(
         self, principal: Principal, limit: int, offset: int
     ) -> list[ReporterIncident]:
+        # Demo report references are tracked separately by the browser.
         if principal.user_id is None:
             return []
         query = (
@@ -410,7 +426,6 @@ class ReadViews:
             .where(
                 WorkOrder.facility_id == principal.facility_id,
                 WorkOrder.reporter_ref == principal.subject,
-                WorkOrder.reporter_role == principal.role,
             )
             .order_by(WorkOrder.reported_at.desc(), WorkOrder.id)
             .limit(limit)
@@ -588,14 +603,20 @@ class ReadViews:
                 for row in traces
             ]
 
-    async def stream(self, interval: float, facility_id: UUID) -> AsyncIterator[str]:
-        snapshot = await self.stream_snapshot(facility_id)
+    async def stream(
+        self, interval: float, facility_id: UUID, *, manager_id: UUID | None = None
+    ) -> AsyncIterator[str]:
+        snapshot = await self.stream_snapshot(facility_id, manager_id)
+        if snapshot is None:
+            return
         yield event("snapshot", snapshot)
         zones, orders = by_id(snapshot)
         elapsed = 0.0
         while True:
             await asyncio.sleep(interval)
-            snapshot = await self.stream_snapshot(facility_id)
+            snapshot = await self.stream_snapshot(facility_id, manager_id)
+            if snapshot is None:
+                return
             next_zones, next_orders = by_id(snapshot)
             if zones.keys() - next_zones.keys() or orders.keys() - next_orders.keys():
                 yield event("snapshot", snapshot)
@@ -621,11 +642,17 @@ class ReadViews:
                 yield ": keep-alive\n\n"
                 elapsed = 0
 
-    async def stream_snapshot(self, facility_id: UUID) -> Snapshot:
+    async def stream_snapshot(
+        self, facility_id: UUID, manager_id: UUID | None
+    ) -> Snapshot | None:
         # A disconnected client can cancel the SSE task during a database read.
         # Let the session finish closing before the stream stops.
         with CancelScope(shield=True):
-            return await self.snapshot(facility_id)
+            try:
+                return await self.snapshot(facility_id, manager_id=manager_id)
+            except MissingRecord:
+                # A deleted manager must stop receiving events on existing streams.
+                return None
 
     async def activity(self, facility_id: UUID) -> ActivityFeed:
         query = (

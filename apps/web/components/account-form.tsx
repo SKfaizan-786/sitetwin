@@ -37,8 +37,8 @@ function FacilityFields({validation}: {validation: ReturnType<typeof useAuthVali
   </>;
 }
 
-export function AccountForm({register = false, destination="/workspace", demoRole}: {
-  register?: boolean; destination?: string; demoRole?: Role;
+export function AccountForm({register = false, transferred=false, destination="/workspace", demoRole}: {
+  register?: boolean; transferred?:boolean; destination?: string; demoRole?: Role;
 }) {
   const validation = useAuthValidation();
   const [join,setJoin] = useState(false);
@@ -120,6 +120,7 @@ export function AccountForm({register = false, destination="/workspace", demoRol
       </div>
     </form> :
       <form className="intake-form" noValidate onSubmit={submit} onChange={validation.onChange}><h1>{join ? "Join your facility" : register ? "Create your facility" : "Sign in"}</h1>
+      {transferred && <p className="password-success" role="status">Management transferred. Sign in again as a resident.</p>}
         {register && <div className="floor-filters">{["Create a Facility (Manager)", "Join a Facility"].map((label,i) =>
           <button type="button" key={label} disabled={locked} aria-pressed={join === Boolean(i)} onClick={() => {validation.clear();setJoin(Boolean(i));setError("");}}>{label}</button>)}</div>}
         {register && <><div><label>Your name<input {...validation.props("name")} required name="name" placeholder="Your full name" autoComplete="name" maxLength={160}/></label>{validation.message("name")}</div>

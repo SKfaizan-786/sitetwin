@@ -2,10 +2,10 @@
 
 import { SelectField } from "./ui/select-field";
 
+import Image from "next/image";
 import Link from "next/link";
-import { ArrowRight, Camera, ChevronDown, LocateFixed, MapPin, MessageSquare, Mic, Play, Send, ShieldAlert, Upload, X, type LucideIcon } from "lucide-react";
+import { ArrowRight, Camera, CheckCircle2, LocateFixed, MapPin, MessageSquare, Mic, Play, Send, ShieldAlert, Upload, X, type LucideIcon } from "lucide-react";
 import { useEffect, useImperativeHandle, useRef, useState, type Ref, type FormEvent } from "react";
-import { AcousticSignature } from "./orders";
 import { Button } from "./ui/button";
 import { acousticFeatures, captureAudio, captureGps, type AcousticCapture } from "@/lib/audio";
 import { api, confirmZone, submitReport } from "@/lib/api";
@@ -19,6 +19,19 @@ const samples = [
   {name: "HVAC", slug: "hvac", zoneIndex: 3, frequency: 310},
   {name: "Civil", slug: "civil", zoneIndex: 1, frequency: 165},
 ];
+
+export type IntakeHandle = {
+  startNew: () => void;
+  loadSample: (slug: string) => void;
+};
+
+export function SampleFaultRow({disabled, onSelect}: {disabled: boolean; onSelect: (slug: string) => void}) {
+  return <div className="demo-sample-row">
+    <span>Try a sample fault</span>
+    <div className="sample-chips">{samples.map(sample => <button type="button" key={sample.slug}
+      disabled={disabled} onClick={() => onSelect(sample.slug)}>{sample.name}</button>)}</div>
+  </div>;
+}
 
 const hazards = {
   smoke_at_motor: "Smoke at motor",
@@ -54,10 +67,11 @@ export function reportData(tag: ZoneTag, incident: string, options: {
   return data;
 }
 
-export function Intake({ref, demo = true, onViewReports, onConfigure, onViewTwin, onSubmitted}: {
-  ref?: Ref<{startNew:()=>void}>; onViewReports?:()=>void;
+export function Intake({ref, demo = true, onViewReports, onConfigure, onViewTwin, onSubmitted, onSampleStateChange}: {
+  ref?: Ref<IntakeHandle>; onViewReports?:()=>void;
   demo?: boolean; onConfigure?: () => void; onViewTwin?:(incident:string,zone:string)=>void;
   onSubmitted?: (incident: string, zone: string) => void;
+  onSampleStateChange?: (state: {visible: boolean; disabled: boolean}) => void;
 }) {
   const [photo, setPhoto] = useState<File | null>(null);
   const [preview, setPreview] = useState("");
@@ -75,7 +89,7 @@ export function Intake({ref, demo = true, onViewReports, onConfigure, onViewTwin
   const [remaining, setRemaining] = useState(3);
   const [recording, setRecording] = useState(false);
   const [locating, setLocating] = useState(false);
-  const [audioDetailsOpen, setAudioDetailsOpen] = useState(false);
+  const [isSampleAudio, setIsSampleAudio] = useState(false);
   const [loadingSample, setLoadingSample] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -93,14 +107,19 @@ export function Intake({ref, demo = true, onViewReports, onConfigure, onViewTwin
   const noZones = !demo && tenantZones?.length === 0;
   const zone = zones.find(({id}) => id === zoneId);
   const buildings = [...new Set(zones.map(({building_code}) => building_code))];
+  const activeBuilding = building || (buildings.length === 1 ? buildings[0] : "");
   const floors = demo ? ["B", "G", "1", "2", "3", "T"] :
-    [...new Set(zones.filter((entry) => entry.building_code === building).map(({floor_code}) => floor_code))];
+    [...new Set(zones.filter((entry) => entry.building_code === activeBuilding).map(({floor_code}) => floor_code))];
 
   useEffect(() => {
     if (demo) return;
     const controller = new AbortController();
     void api<ReportLocation[]>("facility/locations", {signal: controller.signal})
-      .then(setTenantZones)
+      .then((loaded) => {
+        setTenantZones(loaded);
+        const uniqueBuildings = [...new Set(loaded.map(({building_code}) => building_code))];
+        if (uniqueBuildings.length === 1) setBuilding(uniqueBuildings[0]);
+      })
       .catch(() => { if (!controller.signal.aborted) setError("Could not load facility zones."); });
     return () => controller.abort();
   }, [demo]);
@@ -139,6 +158,17 @@ export function Intake({ref, demo = true, onViewReports, onConfigure, onViewTwin
   function clearSampleAudio() {
     if (!sampleAudio.current) return;
     sampleAudio.current = false;
+    setIsSampleAudio(false);
+    setAudio(null);
+    setAudioMessage("");
+    setWave([]);
+    setRemaining(3);
+  }
+
+  function removeAudio() {
+    request.current = null;
+    sampleAudio.current = false;
+    setIsSampleAudio(false);
     setAudio(null);
     setAudioMessage("");
     setWave([]);
@@ -178,7 +208,7 @@ export function Intake({ref, demo = true, onViewReports, onConfigure, onViewTwin
     if (recording) return;
     request.current = null;
     sampleAudio.current = false;
-    setAudioDetailsOpen(false);
+    setIsSampleAudio(false);
     setWave([]); setRemaining(3); setRecording(true); setAudio(null); setAudioMessage("");
     const controller = new AbortController();
     capture.current = controller;
@@ -186,7 +216,7 @@ export function Intake({ref, demo = true, onViewReports, onConfigure, onViewTwin
     if (controller.signal.aborted) return;
     setRecording(false);
     setAudio(sample);
-    setAudioMessage(sample ? "Acoustic profile captured" : "Microphone unavailable. You can continue without audio.");
+    setAudioMessage(sample ? "" : "Microphone unavailable. You can continue without audio.");
   }
 
   async function location() {
@@ -201,7 +231,8 @@ export function Intake({ref, demo = true, onViewReports, onConfigure, onViewTwin
   }
 
   async function loadSample(sample: (typeof samples)[number]) {
-    const target = demo ? zoneSeeds[sample.zoneIndex] : zone ?? zones[0];
+    if (!demo) return;
+    const target = zoneSeeds[sample.zoneIndex];
     if (!target) return;
     setLoadingSample(true);
     setError("");
@@ -214,13 +245,13 @@ export function Intake({ref, demo = true, onViewReports, onConfigure, onViewTwin
         .14 * Math.sin(2 * Math.PI * sample.frequency * i / rate));
       setAudio(acousticFeatures(tone, rate));
       sampleAudio.current = true;
-      setAudioDetailsOpen(true);
+      setIsSampleAudio(true);
       setAudioMessage("");
       setGps(null);
       setGpsMessage("");
       setWave([]);
       setDanger("");
-      previousLocation.current ??= {building, floor, zoneId};
+      previousLocation.current ??= {building: activeBuilding, floor, zoneId};
       setBuilding(target.building_code);
       setFloor(target.floor_code);
       setZoneId(target.id);
@@ -266,12 +297,24 @@ export function Intake({ref, demo = true, onViewReports, onConfigure, onViewTwin
     setWatch(null); setProgress(null);
     clearSampleAudio();
     setPhoto(null); setPreview(""); setError(""); setRetake(isRetake);
-    if (!isRetake) { setNote(""); setResult(null); setGps(null); setGpsMessage(""); setAudio(null); setAudioMessage(""); setWave([]); setRemaining(3); setDanger(""); setFloor(""); setZoneId(""); }
+    if (!isRetake) { setNote(""); setResult(null); setGps(null); setGpsMessage(""); setIsSampleAudio(false); setAudio(null); setAudioMessage(""); setWave([]); setRemaining(3); setDanger(""); setFloor(""); setZoneId(""); }
   }
+
+  const samplesVisible = demo && !retake && !busy && !(result && !retake);
+  const samplesDisabled = !zones.length || loadingSample || recording || locating || busy;
+  useEffect(() => {
+    onSampleStateChange?.({visible: samplesVisible, disabled: samplesDisabled});
+  }, [onSampleStateChange, samplesVisible, samplesDisabled]);
 
   // Returning from My Reports should preserve an unfinished draft.
   useImperativeHandle(ref, () => ({
     startNew() { if (result && !busy && !retake) newCapture(false); },
+    loadSample(slug: string) {
+      const match = samples.find(item => item.slug === slug);
+      if (match && !busy && !loadingSample && !recording && !locating && !retake && !(result && !retake)) {
+        void loadSample(match);
+      }
+    },
   }));
 
   if (busy && (!result || retake)) return <TriageStepper progress={progress}/>;
@@ -298,9 +341,8 @@ export function Intake({ref, demo = true, onViewReports, onConfigure, onViewTwin
   const submitButton = <Button type="submit" disabled={busy || loadingSample || recording || locating || missingEvidence} aria-describedby={missingEvidence ? "submit-help" : undefined}>
     <Send size={17}/>Submit report
   </Button>;
-  const soundLabel = audio?.profile.pattern === "steady"
-    ? ["Low", "Mid", "High"][audio.bands.indexOf(Math.max(...audio.bands))] + "-band hum"
-    : audio?.pattern;
+  const audioSeconds = audio ? Math.round(audio.profile.duration_seconds) : 3;
+  const audioTimestamp = Math.floor(audioSeconds / 60) + ":" + String(audioSeconds % 60).padStart(2, "0");
 
   return <form className="report-form" noValidate onSubmit={send}>
     {noZones && <div className="zone-callout">
@@ -312,13 +354,18 @@ export function Intake({ref, demo = true, onViewReports, onConfigure, onViewTwin
       }}>Open Facility Setup <ArrowRight size={16} aria-hidden="true"/></Link>}
     </div>}
     {(busy || progress) && <TriageStepper progress={progress}/>}
+    {demo && !retake && !onSampleStateChange && <aside className="demo-notice">
+      <SampleFaultRow disabled={samplesDisabled} onSelect={(slug) => {
+        const match = samples.find(item => item.slug === slug);
+        if (match) void loadSample(match);
+      }}/>
+    </aside>}
     <fieldset disabled={busy || loadingSample} className="report-grid">
       <div className="report-col report-evidence-col">
         <section className="report-card report-photo">
           <SectionHeading icon={Camera} title={retake ? "Replace photo" : "Photo"} required={!danger}/>
           {photo ? <div className="report-preview">
-            {/* eslint-disable-next-line @next/next/no-img-element -- temporary local blob */}
-            {preview && <img src={preview} alt="Selected evidence"/>}
+            {preview && <Image src={preview} alt="Selected evidence" fill unoptimized/>}
             <Button className="photo-remove" aria-label="Remove photo" onClick={() => {
               clearSampleAudio(); restoreSampleLocation(); setPhoto(null); setPreview(""); request.current = null;
             }}><X size={16}/></Button>
@@ -332,16 +379,11 @@ export function Intake({ref, demo = true, onViewReports, onConfigure, onViewTwin
             hidden aria-label="Rear camera" onChange={e => changePhoto(e.target.files?.[0])}/>
           <input type="file" accept="image/jpeg,image/png,image/webp" ref={upload}
             hidden aria-label="Upload evidence file" onChange={e => changePhoto(e.target.files?.[0])}/>
-          {!retake && <details className="report-disclosure">
-            <summary>Try a sample <ChevronDown size={14}/></summary>
-            <div className="sample-chips">{samples.map(sample => <button type="button" key={sample.slug}
-              disabled={!zones.length || recording || locating} onClick={() => loadSample(sample)}>{sample.name}</button>)}</div>
-          </details>}
         </section>
         <section className="report-card report-audio">
           <SectionHeading icon={Mic} title="Audio"/>
           <div className="audio-overview">
-            <Button variant="ghost" disabled aria-label="Play recording"><Play size={16}/></Button>
+            <Button variant="ghost" className="audio-play" disabled aria-label="Play recording"><Play size={16}/></Button>
             <div className="sensor-screen" data-state={recording ? "recording" : audio ? "captured" : "idle"} aria-hidden="true">
               {Array.from({length: 32}, (_, index) => {
                 // Spread each captured band's energy across a group of bars in the small preview.
@@ -349,24 +391,34 @@ export function Intake({ref, demo = true, onViewReports, onConfigure, onViewTwin
                 const strength = recording ? wave[index] ?? 0 : audio
                   ? Math.sqrt(audio.bands[Math.floor(bandPosition)]) * Math.abs(Math.sin(Math.PI * bandPosition))
                   : .15 + .65 * Math.sin(Math.PI * index / 31) ** 2;
-                return <i key={index} style={{height: Math.max(24, strength * 100) + "%"}}/>;
+                return <i key={index} style={{height: Math.max(24, strength * 100).toFixed(2) + "%"}}/>;
               })}
             </div>
-            <small>0:03</small>
+            <small className="audio-duration">{audioTimestamp}</small>
           </div>
-          <small>{audio ? <>{soundLabel} · {audio.peakDb.toFixed(1)} dBFS</> : recording ? "Listening…" : "3-second capture"}</small>
-          <Button variant="outline" disabled={recording} onClick={microphone}><Mic size={16}/>
-            {recording ? (wave.length ? "Recording " + remaining.toFixed(1) + "s…" : "Opening mic…") : audio ? "Re-record" : "Record 3 seconds"}
-          </Button>
-          {recording && <Button variant="ghost" onClick={() => {
-            capture.current?.abort(); setRecording(false); setAudioMessage("Microphone skipped.");
-          }}>Skip microphone</Button>}
-          {audioMessage && <small role="status">{audioMessage}</small>}
-          {audio && <details className="report-disclosure" open={audioDetailsOpen}
-            onToggle={event => setAudioDetailsOpen(event.currentTarget.open)}>
-            <summary aria-expanded={audioDetailsOpen}>Details <ChevronDown size={14}/></summary>
-            <AcousticSignature profile={audio.profile}/>
-          </details>}
+          {audio && !recording ? <>
+            <p className="audio-status" role="status">
+              <CheckCircle2 size={15} aria-hidden="true"/>
+              <span>{audio.profile.duration_seconds.toFixed(1)}s {isSampleAudio ? "sample audio" : "audio"} captured · Ready for AI triage</span>
+            </p>
+            <div className="audio-actions">
+              <Button variant="ghost" className="audio-action" onClick={microphone}>
+                <Mic size={14} aria-hidden="true"/>Re-record
+              </Button>
+              <Button variant="ghost" className="audio-action audio-remove" onClick={removeAudio}>
+                <X size={14} aria-hidden="true"/>Remove
+              </Button>
+            </div>
+          </> : <>
+            <small>{recording ? "Listening…" : "3-second capture"}</small>
+            <Button variant="outline" disabled={recording} onClick={microphone}><Mic size={16}/>
+              {recording ? (wave.length ? "Recording " + remaining.toFixed(1) + "s…" : "Opening mic…") : "Record 3 seconds"}
+            </Button>
+            {recording && <Button variant="ghost" onClick={() => {
+              capture.current?.abort(); setRecording(false); setAudioMessage("Microphone skipped.");
+            }}>Skip microphone</Button>}
+            {audioMessage && <small role="status">{audioMessage}</small>}
+          </>}
         </section>
         <section className="report-card report-hazard">
           <SectionHeading icon={ShieldAlert} title="Immediate hazard"/>
@@ -383,17 +435,17 @@ export function Intake({ref, demo = true, onViewReports, onConfigure, onViewTwin
         <section className="report-card report-location">
           <SectionHeading icon={MapPin} title="Location" required/>
           <div className="location-fields">
-            <label>Building<SelectField label="Building" required value={building} disabled={retake} onValueChange={(value) => {
+            <label className="location-building">Building<SelectField label="Building" required value={activeBuilding} disabled={retake} onValueChange={(value) => {
               previousLocation.current = null; setBuilding(value); setFloor(""); setZoneId(""); request.current = null;
             }}>
               {!demo && <option value="">Select building or block</option>}
               {buildings.map((code) => <option key={code} value={code}>{demo ? "Demo Building" : code}</option>)}
             </SelectField></label>
-            <label>Floor<SelectField label="Floor" required value={floor} disabled={retake || !building} onValueChange={(value) => {previousLocation.current = null; setFloor(value); setZoneId(""); request.current = null;}}>
+            <label>Floor<SelectField label="Floor" required value={floor} disabled={retake || !activeBuilding} onValueChange={(value) => {previousLocation.current = null; setFloor(value); setZoneId(""); request.current = null;}}>
               <option value="">Select floor</option>{floors.map((code) => <option key={code} value={code}>{demo ? floorLabels[code] : code}</option>)}
             </SelectField></label>
             <div className="zone-selector"><label>Zone<SelectField label="Zone" required value={zoneId} disabled={retake || !floor} onValueChange={(value) => {previousLocation.current = null; setZoneId(value); request.current = null;}}>
-              <option value="">Select zone</option>{zones.filter((entry) => entry.building_code === building && entry.floor_code === floor).map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
+              <option value="">Select zone</option>{zones.filter((entry) => entry.building_code === activeBuilding && entry.floor_code === floor).map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
             </SelectField></label>
             {demo && <Button className="gps-button" variant="outline" disabled={locating} onClick={location}
               aria-label="Use device location" title="Use device location" aria-busy={locating}><LocateFixed size={18}/></Button>}

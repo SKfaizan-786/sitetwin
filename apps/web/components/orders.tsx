@@ -418,7 +418,10 @@ export function TechnicianOrders({specialty}:{specialty?:string} = {}) {
         aria-pressed={job.id === selected.id} onClick={() => selectJob(job.id)}>
         <span className={"priority priority-" + job.priority}>{job.priority}</span>
         <span><strong>{zoneSeeds.find(({id}) => id === job.zone_id)?.label ?? "Assigned zone"}</strong>
-          <small>{job.display_code} · {readable(job.status)}</small></span>
+          <small>{job.display_code} · {readable(job.status)}</small>
+          <time className="job-time" dateTime={job.reported_at} title="Reported">
+            {new Date(job.reported_at).toLocaleDateString("en-US",{month:"short",day:"numeric"})} · {new Date(job.reported_at).toLocaleTimeString("en-US",{hour:"2-digit",minute:"2-digit"})}
+          </time></span>
       </button>)}</section>
       <section className="panel shift-summary"><h2>My Shift Summary</h2><dl>
         <div><dt>Active Jobs</dt><dd>{activeJobs.length}</dd></div>

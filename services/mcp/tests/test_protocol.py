@@ -159,7 +159,7 @@ async def test_discovery_and_five_tool_workflow(facility, approved):
 
 
 @pytest.mark.parametrize("tool", OUTPUT_MODELS)
-async def test_invalid_arguments_and_missing_incident(facility, tool):
+async def test_invalid_arguments_and_missing_incident(facility, tool, caplog):
     request = (
         search(facility, incident_id=str(uuid4()))
         if tool == "search_facility_sops"
@@ -187,6 +187,7 @@ async def test_invalid_arguments_and_missing_incident(facility, tool):
         ):
             await error(client, tool, arguments, "INVALID_INPUT")
         await error(client, tool, {"request": request}, "NOT_FOUND")
+    assert "private-placeholder" not in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -269,7 +270,9 @@ async def test_authenticated_http(facility):
                     "http://testserver/mcp", headers=headers, json={}
                 )
                 assert reply.status_code == 401
-            assert (await client.get("http://testserver/mcp")).status_code == 401
+            # Stateless Streamable HTTP has no server-initiated GET stream.
+            assert (await client.get("http://testserver/mcp")).status_code == 405
+            assert (await client.delete("http://testserver/mcp")).status_code == 401
         transport = StreamableHttpTransport(
             "http://testserver/mcp",
             headers={"Authorization": f"Bearer {TOKEN}"},

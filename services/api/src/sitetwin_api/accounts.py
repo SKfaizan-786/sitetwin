@@ -16,7 +16,7 @@ from fastapi import (
 )
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, EmailStr, StringConstraints
-from sqlalchemy import select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -33,11 +33,18 @@ from sitetwin_api.auth import (
 )
 from sitetwin_api.intake import Code, ZoneTag
 from sitetwin_api.notifications import EmailNotifier
-from sitetwin_api.repository import MissingRecord, Repository, utc
+from sitetwin_api.repository import ACTIVE_STATUSES, MissingRecord, Repository, utc
 from sitetwin_api.settings import Principal, Role, Settings
 from sitetwin_api.views import ZoneView
 from sitetwin_contracts.mcp import Domain
-from sitetwin_facility_db.models import Facility, PendingSignup, Technician, User, Zone
+from sitetwin_facility_db.models import (
+    Facility,
+    PendingSignup,
+    Technician,
+    User,
+    WorkOrder,
+    Zone,
+)
 
 Manager = Annotated[Principal, Depends(allow("manager"))]
 Authenticated = Annotated[Principal, Depends(authenticated)]
@@ -66,8 +73,15 @@ class LoginInput(AccountInput):
     password: Annotated[str, StringConstraints(min_length=1, max_length=256)]
 
 
-class ChangePasswordInput(AccountInput):
+class CurrentPasswordInput(AccountInput):
     current_password: Annotated[str, StringConstraints(min_length=1, max_length=256)]
+
+
+class TransferManagementInput(CurrentPasswordInput):
+    successor_id: UUID
+
+
+class ChangePasswordInput(CurrentPasswordInput):
     new_password: Password
 
 
@@ -469,6 +483,14 @@ def account_routes(
             raise HTTPException(401, "Invalid email or password")
         return issue_session(key, row.User, row.Facility, response)
 
+    async def verify_current_password(user: User, password: str) -> None:
+        version, salt, expected = user.password_hash.split(":")
+        actual = await derive(password, bytes.fromhex(salt))
+        if version != "scrypt-v1" or not compare_digest(
+            actual, bytes.fromhex(expected)
+        ):
+            raise HTTPException(400, "Current password is incorrect")
+
     @router.post("/auth/change-password", tags=["Auth"], status_code=204)
     async def change_password(
         body: ChangePasswordInput, principal: Authenticated, request: Request
@@ -487,12 +509,7 @@ def account_routes(
             )
             if user is None:
                 raise HTTPException(401, "Authentication required")
-            version, salt, expected = user.password_hash.split(":")
-            actual = await derive(body.current_password, bytes.fromhex(salt))
-            if version != "scrypt-v1" or not compare_digest(
-                actual, bytes.fromhex(expected)
-            ):
-                raise HTTPException(400, "Current password is incorrect")
+            await verify_current_password(user, body.current_password)
             user.password_hash = await hash_password(body.new_password)
             user.reset_token_hash = user.reset_expires_at = None
         return Response(status_code=204, headers={"Cache-Control": "no-store"})
@@ -517,6 +534,124 @@ def account_routes(
                     profile.trade = technician.trade
         response.headers["Cache-Control"] = "no-store"
         return profile
+
+    @router.post("/facility/transfer-management", tags=["Facility"], status_code=204)
+    async def transfer_management(
+        body: TransferManagementInput, principal: Manager, request: Request
+    ) -> Response:
+        if principal.user_id is None:
+            raise HTTPException(403, "A signed-in account is required")
+        limiter.check(request)
+        async with repo.write() as session:
+            # Serialize with deletion and other handoffs before rechecking both roles.
+            await session.scalar(
+                select(Facility.id)
+                .where(Facility.id == principal.facility_id)
+                .with_for_update()
+            )
+            manager = await session.scalar(
+                select(User)
+                .where(
+                    User.facility_id == principal.facility_id,
+                    User.id == principal.user_id,
+                    User.role == "manager",
+                )
+                .with_for_update()
+            )
+            if manager is None:
+                raise HTTPException(403, "Manager access required")
+            await verify_current_password(manager, body.current_password)
+            successor = await session.scalar(
+                select(User)
+                .where(
+                    User.facility_id == principal.facility_id,
+                    User.id == body.successor_id,
+                    User.role.in_(("resident", "guard")),
+                )
+                .with_for_update()
+            )
+            if successor is None:
+                raise HTTPException(
+                    409, "Choose a current resident or guard of this facility."
+                )
+            successor.role = "manager"
+            manager.role = "resident"
+            for account in (manager, successor):
+                account.session_version += 1
+                account.reset_token_hash = account.reset_expires_at = None
+        return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+    @router.delete("/auth/me", tags=["Auth"], status_code=204)
+    async def delete_account(
+        body: CurrentPasswordInput, principal: Authenticated, request: Request
+    ) -> Response:
+        if principal.user_id is None:
+            raise HTTPException(403, "A signed-in account is required")
+        limiter.check(request)
+        async with repo.write() as session:
+            if repo.postgres:
+                # Serialize deletion with management transfers before checking the role.
+                await session.scalar(
+                    select(Facility.id)
+                    .where(Facility.id == principal.facility_id)
+                    .with_for_update()
+                )
+            user = await session.scalar(
+                select(User)
+                .where(
+                    User.id == principal.user_id,
+                    User.facility_id == principal.facility_id,
+                )
+                .with_for_update()
+            )
+            if user is None:
+                raise HTTPException(401, "Authentication required")
+            await verify_current_password(user, body.current_password)
+            if user.role == "manager":
+                raise HTTPException(
+                    409, "Transfer management before deleting your account."
+                )
+            await session.execute(
+                update(WorkOrder)
+                .where(
+                    WorkOrder.facility_id == user.facility_id,
+                    WorkOrder.reporter_ref == principal.subject,
+                )
+                .values(reporter_ref="deleted-account")
+            )
+            if user.technician_id:
+                # Manual and automatic dispatch lock this roster row before assigning.
+                await session.scalar(
+                    select(Technician.id)
+                    .where(
+                        Technician.id == user.technician_id,
+                        Technician.facility_id == user.facility_id,
+                    )
+                    .with_for_update()
+                )
+                unfinished = select(WorkOrder.id).where(
+                    WorkOrder.facility_id == user.facility_id,
+                    WorkOrder.technician_id == user.technician_id,
+                    WorkOrder.status.in_(ACTIVE_STATUSES),
+                    WorkOrder.repair_completed_at.is_(None),
+                )
+                if await session.scalar(select(unfinished.exists())):
+                    raise HTTPException(
+                        409,
+                        "Cannot delete account while you have active assigned work orders. "
+                        "Complete them or contact your facility manager first.",
+                    )
+                await session.execute(
+                    update(Technician)
+                    .where(
+                        Technician.id == user.technician_id,
+                        Technician.facility_id == user.facility_id,
+                    )
+                    .values(active=False, on_duty=False, email=None)
+                )
+            # Authentication checks the user row on every request, revoking all tokens.
+            await session.delete(user)
+        return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
     @router.get("/facility", tags=["Facility"])
     async def facility(principal: Authenticated) -> FacilityView:
@@ -548,6 +683,36 @@ def account_routes(
         return ZoneView.model_validate(zone, from_attributes=True).model_copy(
             update={"updated_at": utc(zone.updated_at)}
         )
+
+    @router.delete("/facility/zones/{zone_id}", tags=["Facility"], status_code=204)
+    async def delete_zone(zone_id: UUID, principal: Manager) -> Response:
+        if principal.user_id is None:
+            raise HTTPException(403, "A signed-in account is required")
+        zone_scope = (Zone.id == zone_id, Zone.facility_id == principal.facility_id)
+        history = (
+            select(WorkOrder.id)
+            .where(
+                WorkOrder.zone_id == zone_id,
+                WorkOrder.facility_id == principal.facility_id,
+            )
+            .exists()
+        )
+        conflict = "Cannot delete a zone that has existing incident history."
+        try:
+            async with repo.sessions.begin() as session:
+                deleted = await session.scalar(
+                    delete(Zone).where(*zone_scope, ~history).returning(Zone.id)
+                )
+                if deleted is None:
+                    if await session.scalar(select(Zone.id).where(*zone_scope)) is None:
+                        raise MissingRecord
+                    raise HTTPException(409, conflict)
+        except IntegrityError as exc:
+            # A concurrent incident may have acquired the zone foreign key first.
+            if getattr(exc.orig, "sqlstate", None) != "23503":
+                raise
+            raise HTTPException(409, conflict) from None
+        return Response(status_code=204)
 
     @router.get("/facility/technicians", tags=["Facility"])
     async def technicians(principal: Manager) -> list[TechnicianView]:

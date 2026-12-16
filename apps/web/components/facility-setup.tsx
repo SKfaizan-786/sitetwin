@@ -2,14 +2,14 @@
 
 import { SelectField } from "./ui/select-field";
 
-import {useEffect,useState,type FormEvent} from "react";
+import {useEffect,useRef,useState,type FormEvent} from "react";
 import type {Zone} from "@/lib/contracts";
 import {api} from "@/lib/api";
 import {formError} from "@/lib/form-validation";
 import {Button} from "./ui/button";
 import {PasswordField} from "./password-field";
 
-import { Copy, MessageCircle } from "lucide-react";
+import { CheckCircle2, Copy, MessageCircle, Trash2 } from "lucide-react";
 import {zoneIcons,zoneDomain} from "./floor-plan";
 
 const tradeLabels:Record<string,string>={electrical_motor:"Electrician",plumbing:"Plumber",hvac_ac:"HVAC Technician",civil_safety:"Civil Safety"};
@@ -32,9 +32,18 @@ export function FacilitySetup({onBusyChange,slug}:{slug?:string;onBusyChange?:(b
   const [revision,setRevision]=useState(0);
   const [location,setLocation] = useState<string[]>(["","",""]);
   const [busy,setBusy] = useState(false);
-  const [feedback,setFeedback] = useState("");
+  const [feedback,setFeedback] = useState<{id:number;text:string}|null>(null);
+  const feedbackSeq = useRef(0);
   const [failure,setFailure] = useState("");
-  function go(next:typeof step) { setInvitation(null); setAddingTechnician(false); setStep(next); setFeedback(""); setFailure(""); }
+  function showFeedback(text: string) {
+    setFeedback(text ? {id: ++feedbackSeq.current, text} : null);
+  }
+  useEffect(() => {
+    if (!feedback) return;
+    const timer = window.setTimeout(() => setFeedback(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [feedback]);
+  function go(next:typeof step) { setInvitation(null); setAddingTechnician(false); setStep(next); setFeedback(null); setFailure(""); }
   async function shareSignIn(action: "share" | "copy") {
     if (!invitation) return;
     setFailure("");
@@ -42,7 +51,7 @@ export function FacilitySetup({onBusyChange,slug}:{slug?:string;onBusyChange?:(b
     try {
       if (nativeShare) { const tab=window.open("about:blank","_blank"); if (!tab) throw new Error("Popup blocked"); tab.opener=null; try { await navigator.clipboard.writeText(invitation.text); tab.location.href="https://api.whatsapp.com/send?text=SiteTwin%20technician%20sign-in"; } catch(error) { tab.close(); throw error; } }
       else await navigator.clipboard.writeText(invitation.text);
-      setFeedback(nativeShare ? "Details copied. Choose the technician in WhatsApp and paste the message." : "Sign-in details copied.");
+      showFeedback(nativeShare ? "Details copied. Choose the technician in WhatsApp and paste the message." : "Sign-in details copied.");
       setInvitation(null);
     } catch(error) {
       if (error instanceof Error && error.name === "AbortError") return;
@@ -54,19 +63,19 @@ export function FacilitySetup({onBusyChange,slug}:{slug?:string;onBusyChange?:(b
     event.preventDefault();
     const form=event.currentTarget;
     const validation = formError(form);
-    if (validation) { setFailure(validation); setFeedback(""); return; }
+    if (validation) { setFailure(validation); setFeedback(null); return; }
     const fields=Object.fromEntries(new FormData(form));
     const zone=step==="zones";
     const body=zone?{building_code:code(location[0]),floor_code:code(location[1]),zone_code:code(location[2]),label:location[2].trim()}:fields;
-    setBusy(true);onBusyChange?.(true);setFailure("");setFeedback("");
+    setBusy(true);onBusyChange?.(true);setFailure("");setFeedback(null);
     try {
       await api("facility/"+step,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
-      setFeedback(zone ? "Added "+location.join(" / ")+".":"Added "+fields.name+". The technician can now sign in.");
+      showFeedback(zone ? "Added "+location.join(" / ")+".":"Added "+fields.name+". The technician can now sign in.");
       if(zone) {setLocation([location[0],location[1],""]);setRevision(value=>value+1);} else {
         const text = [`Hi ${fields.name}, your SiteTwin technician account is ready.`,
           "", ...(window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1" ? [] : ["Sign in: "+new URL("/login",window.location.origin).href]),
           "Email: "+fields.email, "Temporary password: "+fields.password,
-          "", "After signing in, choose Change password in the sidebar to set your own password."].join("\n");
+          "", "After signing in, open Account settings and choose Change password to set your own password."].join("\n");
         setInvitation({email:String(fields.email),text});
         setCopyOnly(false);
         setAddingTechnician(false);
@@ -86,7 +95,7 @@ export function FacilitySetup({onBusyChange,slug}:{slug?:string;onBusyChange?:(b
           {addingTechnician ? "Cancel" : "+ Add technician"}
         </Button>
       </div>
-      {slug && <div className="join-code"><code>{slug}</code> <Button variant="outline" onClick={async()=>{try{await navigator.clipboard.writeText(slug);setFeedback("Join code copied.");}catch{setFailure("Select the join code and copy it manually.");}}}><Copy size={15} aria-hidden="true"/>Copy</Button></div>}
+      {slug && <div className="join-code"><code>{slug}</code> <Button variant="outline" onClick={async()=>{try{await navigator.clipboard.writeText(slug);showFeedback("Join code copied.");}catch{setFailure("Select the join code and copy it manually.");}}}><Copy size={15} aria-hidden="true"/>Copy</Button></div>}
     </header>}
     {invitation && <div className="signin-share"><strong>Sign-in details for {invitation.email}</strong>
       <div className="button-row"><Button variant="outline" onClick={()=>shareSignIn("copy")}>
@@ -107,7 +116,7 @@ export function FacilitySetup({onBusyChange,slug}:{slug?:string;onBusyChange?:(b
       <label>Trade<SelectField label="Trade" name="trade">{Object.entries(tradeLabels).map(([value,label])=><option key={value} value={value}>{label}</option>)}</SelectField></label>
       <PasswordField label="Initial password" name="password" placeholder="Create a temporary password"/></>}
       <div className="button-row"><Button type="submit">{step==="zones"?"Add zone":"Create technician account"}</Button>{step==="zones" && location.some(Boolean) && <Button variant="ghost" onClick={()=>setLocation(["","",""])}>Clear</Button>}</div></fieldset></form>}
-    {feedback && <p role="status">{feedback}</p>}{failure && <p className="error" role="alert">{failure}</p>}
+    {feedback && <p key={feedback.id} className="setup-feedback" role="status"><CheckCircle2 size={14} aria-hidden="true"/><span>{feedback.text}</span></p>}{failure && <p className="error" role="alert">{failure}</p>}
     </section>{step==="zones" ? <ConfiguredZones revision={revision}/> : <TeamDirectory key={revision}/>}</div>
     {step==="zones" && <div className="button-row setup-actions"><Button disabled={busy} onClick={()=>go("technicians")}>Continue to technicians</Button></div>}
   </section>;
@@ -153,6 +162,23 @@ function TeamDirectory() {
 type LocationRow=Pick<Zone,"id"|"building_code"|"floor_code"|"label">;
 function ConfiguredZones({revision}:{revision:number}) {
   const [rows,setRows]=useState<LocationRow[]|null>(null);
+  const [confirm,setConfirm]=useState("");
+  const [deleting,setDeleting]=useState(false);
+  const [failure,setFailure]=useState("");
+  const [refresh,setRefresh]=useState(0);
+  async function remove(id:string) {
+    if(deleting) return;
+    setDeleting(true);
+    setFailure("");
+    try {
+      await api("facility/zones/"+encodeURIComponent(id),{method:"DELETE"});
+      setRows(current=>current?.filter(row=>row.id!==id) ?? null);
+      setConfirm("");
+      setRefresh(count=>count+1);
+    } catch(error) {
+      setFailure(error instanceof Error ? error.message : "Could not delete this zone.");
+    } finally {setDeleting(false);}
+  }
   const [selectedBlock,setSelectedBlock]=useState("");
   const blocks=[...new Set(rows?.map(row=>row.building_code))].sort();
   const block=blocks.includes(selectedBlock) ? selectedBlock : blocks[0];
@@ -164,13 +190,22 @@ function ConfiguredZones({revision}:{revision:number}) {
       .then(data=>{if(!controller.signal.aborted){setRows(data);setFailed(false);}})
       .catch(()=>{if(!controller.signal.aborted)setFailed(true);});
     return ()=>controller.abort();
-  },[revision]);
+  },[revision,refresh]);
   return <section className="panel configured-zones"><h2>Configured Zones{rows && " ("+rows.length+")"}</h2>
     {failed ? <p role="alert">Could not load configured zones.</p> : !rows ? <p>Loading locations…</p> : !rows.length && <p>No zones configured yet.</p>}
     {blocks.length>0 && <div className="floor-filters block-selector" role="group" aria-label="Select building block">
-      {blocks.map(name=><button key={name} type="button" aria-pressed={name===block} onClick={()=>setSelectedBlock(name)}>{name}</button>)}
+      {blocks.map(name=><button key={name} type="button" aria-pressed={name===block} disabled={deleting} onClick={()=>{setSelectedBlock(name);setConfirm("");}}>{name}</button>)}
     </div>}
     <div key={block} className="configured-zone-list">{[...new Set(group.map(row=>row.floor_code))].sort().map(floor=>
-      <div className="zone-floor" key={floor}><strong>{floor}</strong><ul>{group.filter(row=>row.floor_code===floor).map(row=>{const Icon=zoneIcons[zoneDomain(row.label)];return <li key={row.id}><Icon size={18} strokeWidth={1.5} aria-hidden="true"/>{row.label}</li>;})}</ul></div>)}</div>
+      <div className="zone-floor" key={floor}><strong>{floor}</strong><ul>{group.filter(row=>row.floor_code===floor).map(row=>{const Icon=zoneIcons[zoneDomain(row.label)];return <li key={row.id}>
+        <Icon size={18} strokeWidth={1.5} aria-hidden="true"/><span>{row.label}</span>
+        {confirm===row.id ? <div className="zone-confirm">
+          <strong>Delete this zone?</strong>
+          <Button variant="outline" disabled={deleting} onClick={()=>setConfirm("")}>Cancel</Button>
+          <Button variant="danger" disabled={deleting} onClick={()=>remove(row.id)}>Confirm delete</Button>
+          {failure && <p className="error" role="alert">{failure}</p>}
+        </div> : <button type="button" className="zone-delete" aria-label={"Delete "+row.label} disabled={deleting}
+          onClick={()=>{setConfirm(row.id);setFailure("");}}><Trash2 size={16}/></button>}
+      </li>;})}</ul></div>)}</div>
   </section>;
 }

@@ -1,9 +1,18 @@
 # Security policy
 
-Report suspected vulnerabilities privately to **faizanuddinsk56@gmail.com**. Include the affected route or version, expected and observed behavior, and reproduction steps using synthetic data. Omit credentials, resident information and incident media.
+## Supported versions
+
+Security fixes target the current main branch. Older snapshots and development branches have no separate patch stream.
+
+## Private vulnerability reporting
+
+Use [GitHub private vulnerability reporting](https://github.com/SKfaizan-786/sitetwin/security/advisories/new) when available or email **faizanuddinsk56@gmail.com**. Keep details out of public issues and pull requests.
+
+Include the affected route, version or commit, account role, impact and steps to reproduce with synthetic data. Omit passwords, tokens, join codes, personal information and incident media. Please coordinate disclosure with the maintainer.
 
 ## Data handling and access
 
-Incident photos are subject to a 24-hour auto-purge. Optional sound capture produces acoustic measurements on the device. SiteTwin retains zero raw audio.
-
-The API scopes facility records to the authenticated tenant and checks roles for manager views and technician actions. Session credentials use HttpOnly cookies. Demo role sessions use signed, expiring cookies.
+- Incident photos are scheduled for automatic purge after 24 hours. The device computes acoustic measurements locally. SiteTwin retains no raw audio.
+- The API scopes data to the authenticated facility and checks role permissions. Only facility managers can resolve work orders.
+- Account passwords require at least 12 characters. Browser session credentials use HttpOnly cookies.
+- Demo role sessions use signed, expiring cookies. Demo activity and jobs are shared across visitors. Use synthetic reports only.

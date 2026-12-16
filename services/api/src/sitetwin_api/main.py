@@ -337,7 +337,11 @@ def create_app(
     async def stream(principal: Manager) -> StreamingResponse:
         """Stream a fresh snapshot and persisted zone, order, and escalation changes."""
         return StreamingResponse(
-            views.stream(settings.sse_poll_seconds, principal.facility_id),
+            views.stream(
+                settings.sse_poll_seconds,
+                principal.facility_id,
+                manager_id=principal.user_id,
+            ),
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache, no-transform",

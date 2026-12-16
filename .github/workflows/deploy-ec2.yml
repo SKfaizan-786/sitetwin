@@ -25,6 +25,9 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    environment:
+      name: production-api
+      url: https://api.sitetwin.skfaizanuddin.dev
     timeout-minutes: 25
     steps:
       - name: Deploy main and check production health

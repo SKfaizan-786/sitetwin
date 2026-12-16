@@ -33,13 +33,14 @@ function enter(label:string,value:string) {fireEvent.change(screen.getByLabelTex
 
 it("updates the mobile tabs after switching demo roles in Menu", async () => {
   render(<Workspace initialRole="resident" available={["resident", "technician"]}/>);
+  expect(screen.getByText(/Demo activity and jobs are shared across visitors/)).toBeTruthy();
   const nav = within(screen.getByRole("navigation", {name: "Workspace navigation"}));
   expect(nav.getAllByRole("button").map(button => button.getAttribute("aria-label"))).toEqual(["Report Incident", "My Reports"]);
   fireEvent.click(screen.getByRole("button", {name: "Menu"}));
   const menu = within(screen.getByRole("dialog", {name: "Menu"}));
   expect(menu.getByRole("button", {name: "Mobile app"})).toBeTruthy();
   expect(menu.getByRole("button", {name: "Sign out"})).toBeTruthy();
-  expect(menu.queryByRole("button", {name: "Change password"})).toBeNull();
+  expect(menu.queryByRole("button", {name: "Account settings"})).toBeNull();
   fireEvent.keyDown(menu.getByRole("combobox", {name: "Demo role"}), {key: "Enter"});
   fireEvent.click(screen.getByRole("option", {name: "Technician"}));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -274,6 +275,30 @@ it("posts a starter zone and technician to the facility APIs",async()=>{
   Reflect.deleteProperty(navigator,"share");
 });
 
+it("auto-dismisses facility setup confirmation feedback after 3 seconds",async()=>{
+  fetcher.mockImplementation(async url=>Response.json(String(url).endsWith("/members")
+    ? {technicians:[],residents_and_guards:[]} : String(url).endsWith("/locations") ? [] : {}));
+  render(<FacilitySetup slug="demo-facility"/>);
+  fireEvent.click(screen.getByRole("button",{name:"Electrical shaft"}));
+  fireEvent.click(screen.getByRole("button",{name:"Add zone"}));
+  const status=await screen.findByRole("status");
+  expect(status.className).toContain("setup-feedback");
+  expect(status.textContent).toBe("Added Tower A / 2 / Electrical Shaft.");
+  vi.useFakeTimers();
+  try {
+    fireEvent.click(screen.getByRole("button",{name:"Continue to technicians"}));
+    const writeText=vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText}});
+    await act(async()=>{fireEvent.click(screen.getByRole("button",{name:"Copy"}));});
+    expect(screen.getByRole("status").textContent).toBe("Join code copied.");
+    act(()=>{vi.advanceTimersByTime(3000);});
+    expect(screen.queryByRole("status")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+    Reflect.deleteProperty(navigator,"clipboard");
+  }
+});
+
 it.each([1,3,8,9,13])("keeps %i zones within the blueprint without overlapping",count=>{
   const zones=Array.from({length:count},(_,i)=>({...zoneSeeds[0],id:String(i),building_code:"Tower-A",
     floor_code:["Ground","Basement","Roof"][i] ?? "Level-"+i}));
@@ -440,6 +465,20 @@ it.each([
   expect(fetcher).toHaveBeenCalledWith("/api/session", expect.objectContaining({body: JSON.stringify({role:"manager"})}));
 });
 
+it("returns to /judges on Sign out when the demo was opened from /judges", async () => {
+  window.history.replaceState(null, "", "/judges");
+  const {unmount} = render(<JudgesPage/>);
+  fireEvent.click(screen.getByRole("button", {name: "Open demo"}));
+  await waitFor(() => expect(router.push).toHaveBeenCalledWith("/workspace"));
+  unmount();
+
+  router.replace.mockReset();
+  render(<Workspace initialRole="manager" available={["manager"]} facilityName="Demo Building"/>);
+  fireEvent.click(screen.getAllByRole("button", {name: "Sign out"})[0]);
+  await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/judges"));
+  window.history.replaceState(null, "", "/");
+});
+
 it.each([
   ["manager", "intake", "Report an Incident"],
   ["manager", "setup", "Digital Twin"],
@@ -521,10 +560,17 @@ it("clears a selected starter chip or manually edited location",()=>{
   expect((screen.getByLabelText("Floor") as HTMLInputElement).value).toBe("");
 });
 
-it("changes a signed-in user's password from the sidebar",async()=>{
+it("opens a dedicated settings page from the sidebar",()=>{
   render(<Workspace initialRole="manager" initialSetup available={[]} signedIn/>);
   expect(screen.getByRole("button",{name:"View Digital Twin"}).closest(".page-header")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button",{name:"Change password"}));
+  fireEvent.click(screen.getByRole("button",{name:"Account settings"}));
+  expect(router.push).toHaveBeenCalledWith("/settings");
+});
+
+it("changes the password on the settings page",async()=>{
+  render(<Workspace initialRole="manager" settings available={[]} signedIn/>);
+  expect(screen.getByRole("heading",{level:1,name:"Account settings"})).toBeTruthy();
+  expect(screen.queryByRole("dialog")).toBeNull();
   enter("Current password","temporary fixture");
   fireEvent.change(screen.getByLabelText(/New password/),{target:{value:"replacement fixture"}});
   enter("Confirm password","different fixture");
@@ -537,5 +583,98 @@ it("changes a signed-in user's password from the sidebar",async()=>{
   await screen.findByText("Password updated.");
   const call=fetcher.mock.calls.find(([path])=>path==="/api/backend/auth/change-password");
   expect(JSON.parse(String(call?.[1]?.body))).toEqual({current_password:"temporary fixture",new_password:"replacement fixture"});
-  expect(screen.getByRole("button",{name:"Done"})).toBeTruthy();
+  expect((screen.getByLabelText("Current password") as HTMLInputElement).value).toBe("");
+});
+
+it("confirms zone deletion, explains history conflicts and refreshes the list",async()=>{
+  const row={...zoneSeeds[0],label:"Fixture room"};
+  fetcher.mockResolvedValueOnce(Response.json([row]))
+    .mockResolvedValueOnce(Response.json({detail:"Existing incident history."},{status:409}))
+    .mockResolvedValueOnce(new Response(null,{status:204}));
+  render(<FacilitySetup/>);
+  fireEvent.click(await screen.findByRole("button",{name:"Delete Fixture room"}));
+  const confirm=screen.getByRole("button",{name:"Confirm delete"});
+  fireEvent.click(confirm);
+  await screen.findByText("Existing incident history.");
+  fireEvent.click(confirm);
+  await screen.findByText("No zones configured yet.");
+  expect(fetcher).toHaveBeenCalledWith("/api/backend/facility/zones/"+row.id,expect.objectContaining({method:"DELETE"}));
+  expect(fetcher).toHaveBeenCalledTimes(4);
+});
+
+it("requires managers to transfer before deletion",()=>{
+  render(<Workspace initialRole="manager" settings available={[]} signedIn/>);
+  expect(screen.getByText("Transfer management before deleting your account.")).toBeTruthy();
+  const button=screen.getByRole("button",{name:"Delete account"});
+  expect(button.hasAttribute("disabled")).toBe(true);
+  fireEvent.click(button);
+  expect(screen.queryByText("Permanently delete")).toBeNull();
+});
+
+it.each(["resident","guard"] as const)("requires a password before deleting a %s account",async role=>{
+  render(<Workspace initialRole={role} settings available={[]} signedIn userName="Sample" userEmail="sample@example.org" facilityName="North"/>);
+  expect(screen.queryByText(/Demo activity and jobs/)).toBeNull();
+  expect(screen.getByText("sample@example.org")).toBeTruthy();
+  fireEvent.click(screen.getByText("Delete account"));
+  const field="Current password to delete account";
+  const submit=screen.getByText("Permanently delete");
+  expect(screen.getByLabelText(field).getAttribute("placeholder")).toBe("Enter your current password");
+  expect(submit.hasAttribute("disabled")).toBe(true);
+  enter(field,"test");
+  expect(submit.hasAttribute("disabled")).toBe(false);
+  enter(field,"");
+  expect(submit.hasAttribute("disabled")).toBe(true);
+  enter(field,"fixture password");
+  fetcher.mockResolvedValueOnce(Response.json({detail:"Current password is incorrect"},{status:400}))
+    .mockResolvedValueOnce(new Response(null,{status:204}));
+  fireEvent.click(screen.getByText("Permanently delete"));
+  expect(submit.hasAttribute("disabled")).toBe(true);
+  await screen.findByText("Current password is incorrect");
+  expect(router.replace).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("Permanently delete"));
+  await waitFor(()=>expect(router.replace).toHaveBeenCalledWith("/"));
+  expect(fetcher).toHaveBeenCalledWith("/api/backend/auth/me",expect.objectContaining({
+    method:"DELETE",body:JSON.stringify({current_password:"fixture password"})
+  }));
+});
+
+it("confirms a management transfer with the selected member and a password",async()=>{
+  const member={id:"member-1",role:"guard",name:"Example",email:"guard@example.org"};
+  fetcher.mockResolvedValueOnce(Response.json({residents_and_guards:[member]}))
+    .mockResolvedValueOnce(Response.json({detail:"Current password is incorrect"},{status:400}))
+    .mockResolvedValueOnce(new Response(null,{status:204}));
+  render(<Workspace initialRole="manager" settings available={[]} signedIn/>);
+  fireEvent.click(screen.getByText("Choose successor"));
+  await screen.findByRole("combobox",{name:"New facility manager"});
+  choose("New facility manager","Example · guard · guard@example.org");
+  expect(screen.getByText("Make Example the manager? Your account will become a resident account.")).toBeTruthy();
+  const confirm=screen.getByText("Confirm transfer");
+  fireEvent.click(confirm);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  enter("Current password to transfer management","wrong");
+  fireEvent.click(confirm);
+  await screen.findByText("Current password is incorrect");
+  expect(router.replace).not.toHaveBeenCalled();
+  enter("Current password to transfer management","fixture password");
+  fireEvent.click(confirm);
+  await waitFor(()=>expect(router.replace).toHaveBeenCalledWith("/login?transferred=1"));
+  expect(fetcher).toHaveBeenLastCalledWith("/api/backend/facility/transfer-management",expect.objectContaining({
+    method:"POST",body:JSON.stringify({successor_id:member.id,current_password:"fixture password"})
+  }));
+});
+
+it.each(["resident","guard","technician"] as const)("hides management transfer for %s",role=>{
+  render(<Workspace initialRole={role} settings available={[]} signedIn/>);
+  expect(screen.queryByText("Choose successor")).toBeNull();
+});
+
+it("shows an unfinished work order conflict inline when a technician tries to delete their account",async()=>{
+  const detail="Cannot delete account while you have active assigned work orders. Complete them or contact your facility manager first.";
+  fetcher.mockResolvedValueOnce(Response.json({detail},{status:409}));
+  render(<Workspace initialRole="technician" settings available={[]} signedIn/>);
+  fireEvent.click(screen.getByRole("button",{name:"Delete account"}));
+  enter("Current password to delete account","fixture password");
+  fireEvent.click(screen.getByRole("button",{name:"Permanently delete"}));
+  expect((await screen.findByRole("alert")).textContent).toBe(detail);
+  expect(router.replace).not.toHaveBeenCalled();
 });

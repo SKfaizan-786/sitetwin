@@ -14,6 +14,25 @@ export function Wordmark({onClick}: {onClick?: MouseEventHandler<HTMLAnchorEleme
   return <Link className="wordmark" href="/" onClick={onClick}><BadgeIcon icon={Building2}/>SiteTwin</Link>;
 }
 
+const DEMO_RETURN_KEY = "sitetwin_demo_return";
+
+export function rememberDemoOrigin(pathname: string) {
+  if (typeof window === "undefined") return;
+  const safe = pathname.startsWith("/") && !pathname.startsWith("//") && !pathname.startsWith("/workspace") ? pathname : "/";
+  try { window.sessionStorage.setItem(DEMO_RETURN_KEY, safe); } catch {}
+}
+
+export function takeDemoOrigin() {
+  if (typeof window === "undefined") return "/";
+  try {
+    const stored = window.sessionStorage.getItem(DEMO_RETURN_KEY);
+    window.sessionStorage.removeItem(DEMO_RETURN_KEY);
+    return stored && stored.startsWith("/") && !stored.startsWith("//") ? stored : "/";
+  } catch {
+    return "/";
+  }
+}
+
 export function useDemoEntry(role?: Role, view?: "intake" | "trace") {
   const router = useRouter();
   const [opening, setOpening] = useState<string | null>(null);
@@ -27,6 +46,7 @@ export function useDemoEntry(role?: Role, view?: "intake" | "trace") {
         method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({role}),
       });
       if (!response.ok) throw new Error();
+      rememberDemoOrigin(window.location.pathname);
       router.push(view ? "/workspace?view=" + view : "/workspace");
       router.refresh();
     } catch {

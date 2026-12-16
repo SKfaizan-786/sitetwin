@@ -9,7 +9,9 @@ export default async function WorkspacePage({searchParams}: {searchParams: Promi
   if (!role) redirect("/login");
   const {view} = await searchParams;
   return <Workspace initialRole={role} trades={account?[]:demoTrades()} initialTrade={demo?.trade} accountTrade={account?.trade} available={account ? [] : availableRoles()}
-    facilitySlug={account?.facility.slug} facilityName={account?.facility.name} userName={account?.name} signedIn={Boolean(account)}
-    initialDemoView={demo?.role === "manager" && (view === "intake" || view === "trace") ? view : undefined}
+    facilitySlug={account?.facility.slug} facilityName={account?.facility.name} userEmail={account?.email} userName={account?.name} signedIn={Boolean(account)}
+    initialView={view === "intake" && role === "manager" ? "intake"
+      : view === "reports" && (role === "resident" || role === "guard") ? "reports"
+      : view === "trace" && demo?.role === "manager" ? "trace" : undefined}
     initialSetup={Boolean(account && role === "manager" && view === "setup")}/>;
 }
