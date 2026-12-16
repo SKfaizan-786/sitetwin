@@ -667,3 +667,14 @@ it.each(["resident","guard","technician"] as const)("hides management transfer f
   render(<Workspace initialRole={role} settings available={[]} signedIn/>);
   expect(screen.queryByText("Choose successor")).toBeNull();
 });
+
+it("shows an unfinished work order conflict inline when a technician tries to delete their account",async()=>{
+  const detail="Cannot delete account while you have active assigned work orders. Complete them or contact your facility manager first.";
+  fetcher.mockResolvedValueOnce(Response.json({detail},{status:409}));
+  render(<Workspace initialRole="technician" settings available={[]} signedIn/>);
+  fireEvent.click(screen.getByRole("button",{name:"Delete account"}));
+  enter("Current password to delete account","fixture password");
+  fireEvent.click(screen.getByRole("button",{name:"Permanently delete"}));
+  expect((await screen.findByRole("alert")).textContent).toBe(detail);
+  expect(router.replace).not.toHaveBeenCalled();
+});

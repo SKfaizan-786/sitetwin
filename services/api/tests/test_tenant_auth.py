@@ -1114,3 +1114,49 @@ async def test_transfer_management(live):
     )
     assert response.status_code == 204
     assert (await client.get(f"{FACILITY}/members", headers=new)).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "status", ["open", "assigned", "acknowledged", "completed", "resolved"]
+)
+async def test_technician_deletion_preserves_assigned_work(live, status):
+    client, _, sessions, _, _ = live
+    manager, facility = await signup(client, "roster-history")
+    headers, roster = await add_tech(client, manager, "roster-history")
+    zone = await add_zone(client, manager, "Synthetic pump room")
+    order_id, tech_id = uuid4(), UUID(roster["id"])
+    completed = status == "completed"
+    may_delete = completed or status == "resolved"
+    async with sessions.begin() as session:
+        session.add(
+            WorkOrder(
+                id=order_id,
+                facility_id=UUID(facility["id"]),
+                zone_id=UUID(zone["id"]),
+                technician_id=tech_id,
+                status="acknowledged" if completed else status,
+                repair_completed_at=datetime.now(UTC) if completed else None,
+                evidence={},
+                reporter_ref="synthetic-reporter",
+            )
+        )
+
+    response = await client.request(
+        "DELETE", f"{AUTH}/me", headers=headers, json={"current_password": PASSWORD}
+    )
+    assert response.status_code == (204 if may_delete else 409), response.text
+    if not may_delete:
+        assert response.json()["detail"] == (
+            "Cannot delete account while you have active assigned work orders. "
+            "Complete them or contact your facility manager first."
+        )
+    profile = await client.get(f"{AUTH}/me", headers=headers)
+    assert profile.status_code == (401 if may_delete else 200)
+    async with sessions() as session:
+        technician = await session.get(Technician, tech_id)
+        assert technician is not None and technician.active is not may_delete
+        assert technician.email == (None if may_delete else roster["email"])
+        order = await session.get(WorkOrder, order_id)
+        assert order is not None and order.technician_id == tech_id
+        assert order.status == ("acknowledged" if completed else status)
+        assert (order.repair_completed_at is not None) == completed

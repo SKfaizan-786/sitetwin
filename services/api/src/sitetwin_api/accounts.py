@@ -33,7 +33,7 @@ from sitetwin_api.auth import (
 )
 from sitetwin_api.intake import Code, ZoneTag
 from sitetwin_api.notifications import EmailNotifier
-from sitetwin_api.repository import MissingRecord, Repository, utc
+from sitetwin_api.repository import ACTIVE_STATUSES, MissingRecord, Repository, utc
 from sitetwin_api.settings import Principal, Role, Settings
 from sitetwin_api.views import ZoneView
 from sitetwin_contracts.mcp import Domain
@@ -620,6 +620,27 @@ def account_routes(
                 .values(reporter_ref="deleted-account")
             )
             if user.technician_id:
+                # Manual and automatic dispatch lock this roster row before assigning.
+                await session.scalar(
+                    select(Technician.id)
+                    .where(
+                        Technician.id == user.technician_id,
+                        Technician.facility_id == user.facility_id,
+                    )
+                    .with_for_update()
+                )
+                unfinished = select(WorkOrder.id).where(
+                    WorkOrder.facility_id == user.facility_id,
+                    WorkOrder.technician_id == user.technician_id,
+                    WorkOrder.status.in_(ACTIVE_STATUSES),
+                    WorkOrder.repair_completed_at.is_(None),
+                )
+                if await session.scalar(select(unfinished.exists())):
+                    raise HTTPException(
+                        409,
+                        "Cannot delete account while you have active assigned work orders. "
+                        "Complete them or contact your facility manager first.",
+                    )
                 await session.execute(
                     update(Technician)
                     .where(
