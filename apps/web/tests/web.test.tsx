@@ -71,12 +71,22 @@ it("loads a joined resident's building, floor and zone from the reporter endpoin
   request.mockResolvedValueOnce(Response.json([{id:zone.id, building_code:"Tower-A", floor_code:"2", zone_code:"pump", label:"East pump"}]));
   render(<Workspace initialRole="resident" available={[]} signedIn facilityName="East"/>);
   expect(screen.getByRole("button", {name:"Submit report"}).hasAttribute("disabled")).toBe(true);
-  fireEvent.keyDown(screen.getByRole("combobox",{name:"Building"}),{key:"Enter"});
-  fireEvent.click(await screen.findByRole("option",{name:"Tower-A"}));
+  await waitFor(()=>expect(screen.getByRole("combobox",{name:"Building"}).textContent).toContain("Tower-A"));
   choose("Floor","2");
   choose("Zone","East pump");
   expect(screen.getByRole("combobox",{name:"Zone"}).textContent).toContain("East pump");
   expect(request.mock.calls.map(([url])=>url)).toEqual(["/api/backend/"+path]);
+});
+
+it("keeps ?view=intake in the URL when navigating to Report Incident so refresh stays on intake", async () => {
+  request.mockResolvedValue(Response.json([]));
+  const replaceState = vi.spyOn(window.history, "replaceState");
+  render(<Workspace initialRole="manager" available={["manager"]} facilityName="Demo Building"/>);
+  fireEvent.click(screen.getAllByRole("button", {name: /Report Incident|Report/})[0]);
+  expect(replaceState).toHaveBeenCalledWith(null, "", "/workspace?view=intake");
+  fireEvent.click(screen.getAllByRole("button", {name: /Digital Twin/})[0]);
+  expect(replaceState).toHaveBeenCalledWith(null, "", "/workspace");
+  replaceState.mockRestore();
 });
 
 describe("phone evidence", () => {
@@ -171,36 +181,54 @@ describe("phone evidence", () => {
     expect(body.has("acoustic_profile")).toBe(false);
   });
 
-  it("loads a sample into the first configured tenant zone",async()=>{
-    request.mockResolvedValueOnce(Response.json([{...zone,id:"custom-zone",building_code:"North",floor_code:"F2"}]))
-      .mockResolvedValueOnce(new Response("sample"));
+  it("hides sample evidence for configured real facilities and shows Building selector for multiple blocks",async()=>{
+    request.mockResolvedValueOnce(Response.json([
+      {...zone,id:"custom-zone",building_code:"North",floor_code:"F2"},
+      {...zone,id:"custom-zone-2",building_code:"South",floor_code:"F1",label:"South tank"},
+    ]));
     render(<Intake demo={false}/>);
-    fireEvent.click(screen.getByText("Try a sample"));
-    await waitFor(()=>expect((screen.getByRole("button",{name:"Electrical"}) as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.click(screen.getByRole("button",{name:"Electrical"}));
-    await screen.findByRole("button", {name: "Re-record"});
-    expect(screen.getByRole("combobox",{name:"Zone"}).textContent).toContain(zone.label);
+    await waitFor(()=>expect(screen.getByRole("combobox",{name:"Building"}).hasAttribute("disabled")).toBe(false));
+    expect(screen.queryByText(/Try a sample/)).toBeNull();
   });
 
-  it("returns the acoustic sensor to idle when its sample photo is removed", async () => {
-    request.mockResolvedValueOnce(new Response("fixture image"));
+  it("returns the acoustic sensor to idle when removed or its sample photo is removed", async () => {
+    request.mockResolvedValueOnce(new Response("fixture image"))
+      .mockResolvedValueOnce(new Response("fixture image"));
     render(<Intake/>);
-    fireEvent.click(screen.getByText("Try a sample"));
+    expect(screen.getByText("Try a sample fault")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", {name:"Electrical"}));
     await screen.findByRole("button", {name: "Re-record"});
-    const details = screen.getByText("Details").closest("details")!;
-    expect(details.open).toBe(true);
-    fireEvent.click(screen.getByText("Details"));
-    expect(details.open).toBe(false);
-    fireEvent.click(screen.getByText("Details"));
-    expect(details.open).toBe(true);
-    expect(within(details).getByText("Mid")).toBeTruthy();
+    expect(screen.getByText("3.0s sample audio captured · Ready for AI triage")).toBeTruthy();
+    expect(screen.queryByText("Details")).toBeNull();
+    expect(screen.queryByText("Acoustic Signature")).toBeNull();
+    fireEvent.click(screen.getByRole("button", {name: "Remove"}));
+    expect(screen.getByRole("button", {name: "Record 3 seconds"})).toBeTruthy();
+    expect(screen.getByText("3-second capture")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", {name:"Remove photo"}));
     expect(screen.getByRole("combobox",{name:"Floor"}).textContent).toContain("Select floor");
     expect((screen.getByRole("combobox",{name:"Zone"}) as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", {name:"Electrical"}));
+    await screen.findByRole("button", {name: "Re-record"});
+    fireEvent.click(screen.getByRole("button", {name:"Remove photo"}));
     expect(screen.getByText("3-second capture")).toBeTruthy();
     expect(screen.queryByText("Acoustic Signature")).toBeNull();
     expect(screen.queryByText("Synthetic acoustic profile loaded")).toBeNull();
+  });
+
+  it("places the sample chips inside the demo banner in Workspace without showing them in signed-in accounts", async () => {
+    const {rerender} = render(<Workspace initialRole="resident" available={["manager","resident"]} facilityName="Demo Building"/>);
+    const notice = screen.getByText(/Demo activity and jobs are shared across visitors/).closest<HTMLElement>(".demo-notice")!;
+    expect(within(notice).getByText("Try a sample fault")).toBeTruthy();
+    expect(within(notice).getByRole("button", {name: "Electrical"})).toBeTruthy();
+    expect(within(notice).getByRole("button", {name: "Plumbing"})).toBeTruthy();
+    expect(within(notice).getByRole("button", {name: "HVAC"})).toBeTruthy();
+    expect(within(notice).getByRole("button", {name: "Civil"})).toBeTruthy();
+
+    request.mockResolvedValueOnce(Response.json([{id:zone.id, building_code:"Main-Block", floor_code:"2", zone_code:"pump", label:"East pump"}]));
+    rerender(<Workspace initialRole="resident" available={[]} signedIn facilityName="East"/>);
+    await waitFor(()=>expect(screen.getByRole("combobox",{name:"Building"}).textContent).toContain("Main-Block"));
+    expect(screen.queryByText(/Try a sample/)).toBeNull();
   });
 
   it("loads a sample image and submits its exact backend acoustic profile", async () => {
@@ -210,7 +238,6 @@ describe("phone evidence", () => {
         branch: "processing", zone_confirmation_required: false, evidence_revision: 0,
       }));
     render(<Intake/>);
-    fireEvent.click(screen.getByText("Try a sample"));
     fireEvent.click(screen.getByRole("button", {name: "Plumbing"}));
     await screen.findByRole("button", {name: "Re-record"});
     fireEvent.click(screen.getByRole("button", {name: "Submit report"}));
@@ -236,7 +263,6 @@ describe("phone evidence", () => {
       });
     });
     render(<Intake/>);
-    fireEvent.click(screen.getByText("Try a sample"));
     fireEvent.click(screen.getByRole("button", {name: "Plumbing"}));
     await screen.findByRole("button", {name: "Re-record"});
     fireEvent.click(screen.getByRole("button", {name: "Submit report"}));
@@ -410,6 +436,9 @@ describe("manager and technician actions", () => {
     render(<Workspace initialRole="technician" available={[]}/>);
     await screen.findByText(/All caught up/);
     fireEvent.click(screen.getByRole("button", {name:"Completed (1)"}));
+    const timestamp=document.querySelector(".queue-item time");
+    expect(timestamp?.getAttribute("datetime")).toBe(order.reported_at);
+    expect(timestamp?.textContent).toMatch(/Nov \d+ · \d+:\d+ [AP]M/);
     const job = within(screen.getByRole("article", {name:"Selected job"}));
     expect(await job.findByText(/Photo auto-purged/)).toBeTruthy();
     expect(job.getAllByText("Resolved")).toHaveLength(1);
@@ -434,7 +463,7 @@ describe("manager and technician actions", () => {
       if (String(url).endsWith("/traces")) return Response.json([]);
       return Response.json(exists ? [latest] : []);
     });
-    render(<Workspace initialRole="manager" available={[]} initialDemoView="trace"/>);
+    render(<Workspace initialRole="manager" available={[]} initialView="trace"/>);
     await screen.findByText("Feed unavailable", {selector:".connection"});
     expect(request).toHaveBeenCalledWith("/api/backend/work-orders?limit=1&offset=0", expect.anything());
     if (exists) {
@@ -625,6 +654,10 @@ describe("manager and technician actions", () => {
     expect(allowed("manager", "GET", "twin/activity")).toBe(true);
     expect(allowed("resident", "GET", "twin/activity")).toBe(false);
     expect(allowed("manager", "POST", "work-orders/" + incidentId + "/assign")).toBe(true);
+    expect(allowed("manager", "DELETE", "facility/zones/" + incidentId)).toBe(true);
+    expect(allowed("technician", "DELETE", "facility/zones/" + incidentId)).toBe(false);
+    expect(allowed("manager", "DELETE", "facility/zones/not-a-uuid")).toBe(false);
+    expect(allowed("resident", "DELETE", "auth/me")).toBe(true);
     expect(allowed("technician", "POST", "work-orders/" + incidentId + "/assign")).toBe(false);
     expect(allowed("guard", "GET", "reports/mine")).toBe(true);
     expect(allowed("technician", "GET", "reports/mine")).toBe(false);

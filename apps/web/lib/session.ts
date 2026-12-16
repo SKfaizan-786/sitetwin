@@ -95,7 +95,7 @@ export async function accountToken() {
   return (await cookies()).get(ACCOUNT_COOKIE)?.value;
 }
 
-export async function currentAccount(): Promise<{role: Role; name: string; trade?:string; facility: {name: string; slug:string}} | null> {
+export async function currentAccount(): Promise<{role: Role; name: string; email?:string; trade?:string; facility: {name: string; slug:string}} | null> {
   const token = await accountToken();
   if (!token) return null;
   try {
@@ -106,7 +106,7 @@ export async function currentAccount(): Promise<{role: Role; name: string; trade
     if (!response.ok) return null;
     const profile = await response.json();
     return roles.includes(profile?.role) && typeof profile?.facility?.name === "string"
-      ? {role: profile.role, name: profile.name, trade: profile.role === "technician" ? profile.trade : undefined, facility: {name: profile.facility.name, slug: profile.facility.slug}} : null;
+      ? {role: profile.role, name: profile.name, email: profile.email, trade: profile.role === "technician" ? profile.trade : undefined, facility: {name: profile.facility.name, slug: profile.facility.slug}} : null;
   } catch {
     return null;
   }

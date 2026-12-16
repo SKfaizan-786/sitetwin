@@ -1,4 +1,4 @@
-import { accountToken, backendUrl, currentDemo, sameOrigin, tokenFor } from "@/lib/session";
+import { accountToken, backendUrl, clearSession, currentDemo, sameOrigin, tokenFor } from "@/lib/session";
 import { allowed } from "@/lib/proxy-policy";
 import { roles } from "@/lib/contracts";
 import { forwardedAddress } from "@/lib/client-address.mjs";
@@ -15,7 +15,8 @@ async function proxy(request: Request, context: {params: Promise<{path: string[]
   // FastAPI validates the account token and enforces the account's role and tenant.
   const allowedPath = path === "auth/change-password" ? Boolean(token) && request.method === "POST" : role ? allowed(role, request.method, path)
     : roles.some((candidate) => allowed(candidate, request.method, path));
-  if ((!token && path.startsWith("facility/")) || !allowedPath || (request.method === "POST" && !sameOrigin(request))) {
+  if ((!token && (path.startsWith("facility/") || request.method === "DELETE")) ||
+      !allowedPath || (request.method !== "GET" && !sameOrigin(request))) {
     return Response.json({detail: "Action unavailable for this role"}, {status: 403});
   }
 
@@ -30,14 +31,14 @@ async function proxy(request: Request, context: {params: Promise<{path: string[]
   const headers = new Headers({"Authorization": "Bearer " + bearer});
   const contentType = request.headers.get("content-type");
   if (contentType) headers.set("Content-Type", contentType);
-  if ((path === "reports" || path === "auth/change-password") && process.env.SITETWIN_SANITIZED_INGRESS === "1") {
+  if (["reports", "facility/transfer-management", "auth/change-password", "auth/me"].includes(path) && process.env.SITETWIN_SANITIZED_INGRESS === "1") {
     const client = forwardedAddress(request.headers.get("x-forwarded-for"), request.headers.get("x-real-ip"));
     if (client) headers.set("X-Forwarded-For", client);
   }
   const init: RequestInit & {duplex?: "half"} = {
     method: request.method, headers, cache: "no-store", redirect: "manual", signal: request.signal,
   };
-  if (request.method === "POST" && request.body) {
+  if (request.method !== "GET" && request.body) {
     init.body = request.body;
     init.duplex = "half";
   }
@@ -47,6 +48,9 @@ async function proxy(request: Request, context: {params: Promise<{path: string[]
       await upstream.body?.cancel();
       return Response.json({detail: "Unexpected backend redirect"}, {status: 502});
     }
+    const endsSession = (request.method === "DELETE" && path === "auth/me") ||
+      (request.method === "POST" && path === "facility/transfer-management");
+    if (endsSession && upstream.status === 204) await clearSession();
     const responseHeaders = new Headers({"Cache-Control": "no-store, no-transform"});
     for (const key of ["content-type", "retry-after"]) {
       const value = upstream.headers.get(key);
@@ -59,4 +63,4 @@ async function proxy(request: Request, context: {params: Promise<{path: string[]
   }
 }
 
-export { proxy as GET, proxy as POST };
+export { proxy as DELETE, proxy as GET, proxy as POST };
