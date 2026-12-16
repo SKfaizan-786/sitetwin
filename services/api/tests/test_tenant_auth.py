@@ -1160,3 +1160,50 @@ async def test_technician_deletion_preserves_assigned_work(live, status):
         assert order is not None and order.technician_id == tech_id
         assert order.status == ("acknowledged" if completed else status)
         assert (order.repair_completed_at is not None) == completed
+
+
+async def test_my_reports_preserves_ownership_after_management_transfer(live, photo):
+    client, *_ = live
+    manager, _ = await signup(client, "report-handoff")
+    await add_zone(client, manager, "Transfer report location")
+
+    report = await client.post(
+        REPORTS, headers=manager, json=json_report(fields() | ZONE, photo)
+    )
+    assert report.status_code == 200, report.text
+    incident_id = report.json()["incident_id"]
+
+    async def join(email):
+        response = await client.post(
+            f"{AUTH}/join",
+            json={
+                "name": "Synthetic Resident",
+                "email": email,
+                "password": PASSWORD,
+                "role": "resident",
+                "facility_slug": "report-handoff",
+            },
+        )
+        assert response.status_code == 201, response.text
+        data = response.json()
+        return data["user"]["id"], bearer(data["access_token"])
+
+    successor_id, _ = await join("successor@example.com")
+    _, neighbor = await join("neighbor@example.com")
+    transfer = await client.post(
+        f"{FACILITY}/transfer-management",
+        headers=manager,
+        json={"successor_id": successor_id, "current_password": PASSWORD},
+    )
+    assert transfer.status_code == 204, transfer.text
+    former_manager, profile = await login(client, "manager-report-handoff@example.com")
+    assert profile["role"] == "resident"
+
+    path = f"{REPORTS}/mine"
+    own_reports = await client.get(path, headers=former_manager)
+    assert own_reports.status_code == 200, own_reports.text
+    assert [row["incident_id"] for row in own_reports.json()] == [incident_id]
+    for headers in (neighbor, auth("resident"), auth("guard")):
+        other_reports = await client.get(path, headers=headers)
+        assert other_reports.status_code == 200, other_reports.text
+        assert other_reports.json() == []

@@ -405,6 +405,7 @@ class ReadViews:
     async def reporter_incidents(
         self, principal: Principal, limit: int, offset: int
     ) -> list[ReporterIncident]:
+        # Demo report references are tracked separately by the browser.
         if principal.user_id is None:
             return []
         query = (
@@ -425,7 +426,6 @@ class ReadViews:
             .where(
                 WorkOrder.facility_id == principal.facility_id,
                 WorkOrder.reporter_ref == principal.subject,
-                WorkOrder.reporter_role == principal.role,
             )
             .order_by(WorkOrder.reported_at.desc(), WorkOrder.id)
             .limit(limit)
