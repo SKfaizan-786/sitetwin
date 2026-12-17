@@ -1,1 +1,11 @@
-{"name":"sitetwin","private":true,"packageManager":"pnpm@11.25.0"}
+{
+  "name": "sitetwin",
+  "private": true,
+  "packageManager": "pnpm@11.25.0",
+  "pnpm": {
+    "overrides": {
+      "cross-spawn@7": "7.1.2",
+      "minimatch@11": "11.0.13"
+    }
+  }
+}

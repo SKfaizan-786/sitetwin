@@ -38,7 +38,7 @@ nav button { font-weight: 550; }
 .sidebar { min-width: 0; display: flex; flex-direction: column; gap: 1.4rem; padding: 1.35rem 1rem; color: #edf3ec; background: var(--sidebar); }
 .brand { display: flex; align-items: center; gap: .8rem; font-size: 1.36rem; font-weight: 720; padding: .15rem .35rem .65rem; }
 .brand small, .site-label small { color: #bac9c1; font-weight: 450; display: block; }
-.brand-symbol { background: #d6edaf; color: #29432c; border-radius: .8rem; padding: .55rem; }
+.brand-mark { flex: none; border-radius: .65rem; }
 .site-label { border: 1px solid #48605a; border-radius: .7rem; padding: .7rem; display: flex; align-items: center; gap: .7rem; font-size: .92rem; }
 .site-icon { padding: .35rem; border-radius: .45rem; color: #daf0c1; background: #344e44; }
 .sidebar nav { display: grid; gap: .45rem; }

@@ -28,7 +28,10 @@ export const metadata: Metadata = {
     images: [workOrderPreview.src],
   },
   manifest: "/manifest.webmanifest",
-  icons: {icon: "/icon-192.png", apple: "/icon-192.png"},
+  icons: {
+    icon: {url: "/favicon.ico", sizes: "16x16 32x32 48x48", type: "image/x-icon"},
+    apple: {url: "/apple-touch-icon.png", sizes: "180x180", type: "image/png"},
+  },
 };
 export const viewport: Viewport = {themeColor: "#182928", width: "device-width", initialScale: 1};
 

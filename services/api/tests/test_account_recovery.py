@@ -112,6 +112,8 @@ async def test_password_reset_is_generic_hashed_single_use_and_revokes_sessions(
             if line.startswith("https://")
         )
         assert link.startswith("https://app.example.com/reset-password?token=")
+        assert "SiteTwin · Facility Operations" in messages[0]["html"]
+        assert f'href="{link}"' in messages[0]["html"]
         token = link.split("token=", 1)[1]
         assert token not in requested.text
         async with async_sessionmaker(db)() as session:
@@ -169,6 +171,9 @@ async def test_otp_expiry_resend_rotation_and_activation(db, outbox, monkeypatch
         signup_id = pending.json()["signup_id"]
         assert set(pending.json()) == {"signup_id"}
         assert "012345" in messages[0]["text"]
+        assert "012345" in messages[0]["html"]
+        assert "Verification code" in messages[0]["html"]
+        assert 'href="https://app.example.com/"' in messages[0]["html"]
         assert "012345" not in pending.text
         assert (
             await client.post(

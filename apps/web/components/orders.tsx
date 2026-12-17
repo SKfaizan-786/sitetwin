@@ -362,8 +362,10 @@ export function OrderDetail({order, role, tag, offset, onChanged, initialTab = "
 
 export function TechnicianOrders({specialty}:{specialty?:string} = {}) {
   const panel = useRef<HTMLElement>(null);
-  function selectJob(id: string) {
+  function selectJob(id: string, button: HTMLButtonElement) {
     select(id);
+    const queue = button.parentElement;
+    if (queue) queue.scrollTop += button.getBoundingClientRect().top - queue.getBoundingClientRect().top;
     if (window.matchMedia?.("(width < 1024px)").matches) {
       requestAnimationFrame(() => {
         panel.current?.focus({preventScroll: true});
@@ -414,15 +416,17 @@ export function TechnicianOrders({specialty}:{specialty?:string} = {}) {
         <button aria-pressed={completed} onClick={()=>setCompleted(true)}>Completed ({completedJobs.length})</button>
       </div>
       {!loading && !error && !jobs.length && <p className="muted">{completed?"No completed jobs.":"No active jobs assigned."}</p>}
+      {jobs.length > 0 && <div className="job-queue-scroll" key={completed ? "completed" : "active"}
+        role="region" aria-label="Jobs in queue" tabIndex={0}>
       {jobs.map((job) => <button type="button" className="queue-item" key={job.id}
-        aria-pressed={job.id === selected.id} onClick={() => selectJob(job.id)}>
+        aria-pressed={job.id === selected.id} onClick={event => selectJob(job.id, event.currentTarget)}>
         <span className={"priority priority-" + job.priority}>{job.priority}</span>
         <span><strong>{zoneSeeds.find(({id}) => id === job.zone_id)?.label ?? "Assigned zone"}</strong>
           <small>{job.display_code} · {readable(job.status)}</small>
           <time className="job-time" dateTime={job.reported_at} title="Reported">
             {new Date(job.reported_at).toLocaleDateString("en-US",{month:"short",day:"numeric"})} · {new Date(job.reported_at).toLocaleTimeString("en-US",{hour:"2-digit",minute:"2-digit"})}
           </time></span>
-      </button>)}</section>
+      </button>)}</div>}</section>
       <section className="panel shift-summary"><h2>My Shift Summary</h2><dl>
         <div><dt>Active Jobs</dt><dd>{activeJobs.length}</dd></div>
         <div><dt>Acknowledged / Completed</dt><dd>{activeJobs.filter(job=>job.acknowledged_at).length} / {completedJobs.length}</dd></div>

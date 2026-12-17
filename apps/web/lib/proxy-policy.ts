@@ -11,6 +11,7 @@ export function allowed(role: Role, method: string, path: string) {
   const action = incident.exec(path)?.[1];
   const orderAction = workOrder.exec(path)?.[1];
   if (method === "DELETE") return path === "auth/me" || (role === "manager" && facilityZone.test(path));
+  if (method === "PATCH") return path === "auth/me";
   if (method === "GET") {
     if (path === "reports/mine") return role === "resident" || role === "guard";
     if (path === "facility/locations") return reporter;

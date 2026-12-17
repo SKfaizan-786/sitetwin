@@ -13,6 +13,7 @@ import httpx
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sitetwin_api.email_templates import branded_email
 from sitetwin_api.repository import Repository
 from sitetwin_api.settings import Settings
 from sitetwin_facility_db.models import (
@@ -46,6 +47,7 @@ class EmailNotifier:
         key: str,
         *,
         sensitive: bool = False,
+        html_body: str | None = None,
     ) -> Delivery:
         settings = self.settings
         resend = (
@@ -59,7 +61,13 @@ class EmailNotifier:
             and settings.smtp_from_email.strip()
             and bool(settings.smtp_user) == bool(settings.smtp_password)
         )
-        if resend and await self._resend(recipient, subject, message, key):
+        if resend and await self._resend(
+            recipient,
+            subject,
+            message,
+            key,
+            html_body or branded_email(subject, message, self.workspace_url),
+        ):
             return "accepted"
         if smtp and await self._smtp(recipient, subject, message, key):
             return "accepted"
@@ -79,7 +87,7 @@ class EmailNotifier:
         return "failed" if resend or smtp else "dry_run"
 
     async def _resend(
-        self, recipient: str, subject: str, message: str, key: str
+        self, recipient: str, subject: str, message: str, key: str, html_body: str
     ) -> bool:
         settings = self.settings
         assert settings.resend_api_key is not None
@@ -102,6 +110,7 @@ class EmailNotifier:
                         "to": [recipient],
                         "subject": subject,
                         "text": message,
+                        "html": html_body,
                     },
                 )
                 return response.is_success
@@ -190,7 +199,10 @@ class EmailNotifier:
     ) -> dict[str, int]:
         code = f"WO-{order.id.hex[:8].upper()}"
         location = f"{zone.building_code} / {zone.floor_code} / {zone.label}"
-        message = f"{code}\nZone: {location}\nSeverity: {order.priority or 'Pending'}\n"
+        severity = order.priority or "Pending"
+        status = order.status.replace("_", " ")
+        rows = (("Work Order ID", code), ("Zone", location), ("Severity", severity))
+        message = f"{code}\nZone: {location}\nSeverity: {severity}\n"
         link = self.workspace_url
         if notice.kind == "assignment":
             query = select(Technician.id, Technician.email).where(
@@ -200,6 +212,9 @@ class EmailNotifier:
             )
             subject = f"Assigned: {code}"
             sops = await sop_ids(session, order)
+            rows += (("SOP", sops),)
+            detail = "Review and acknowledge this work order in My Assigned Jobs."
+            action = "Open My Assigned Jobs"
             message += (
                 f"SOP: {sops}\nOpen My Assigned Jobs to review and acknowledge:\n"
             )
@@ -214,26 +229,41 @@ class EmailNotifier:
             )
             if notice.kind == "incident_reported":
                 subject = f"New incident report: {code}"
-                status = order.status.replace("_", " ")
+                detail = "A new incident is ready to review."
+                action = "Open workspace"
                 message += f"Status: {status}\nOpen the workspace to review:\n"
                 link = self.workspace_url.rstrip("/") + "/workspace"
             elif notice.kind == "repair_completed":
                 subject = f"Repair ready for verification: {code}"
+                detail = "The technician marked this work order complete. Verify the repair and resolve the work order."
+                action = "Review repair"
                 message += f"Technician marked {code} complete — please verify and click Resolve.\n"
                 link = self.workspace_url.rstrip("/") + f"/jobs/{order.id}"
             else:
                 subject = f"P1 SLA escalation: {code}"
+                detail = "The acknowledgement deadline passed. Review and respond to the incident."
+                action = "Open Digital Twin"
                 message += "The acknowledgement deadline passed. Open the Digital Twin to review and respond:\n"
         recipients = (await session.execute(query)).tuples().all()
         if not recipients:
             return {}
 
         message += link
+        html_body = branded_email(
+            subject,
+            detail,
+            link,
+            action,
+            rows=rows + (("Status", status),),
+            badge=severity,
+        )
 
         counts: Counter[Delivery] = Counter()
         for recipient_id, email in recipients:
             key = f"{notice.kind}/{order.id}/{recipient_id}"
-            counts[await self.send(email, subject, message, key)] += 1
+            counts[
+                await self.send(email, subject, message, key, html_body=html_body)
+            ] += 1
         return dict(counts)
 
 
