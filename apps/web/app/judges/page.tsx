@@ -1,5 +1,8 @@
 import Image from "next/image";
 import Link from "next/link";
+import twinPreview from "@/public/images/Digital-Twin.png";
+import reportPreview from "@/public/images/Report a sample fault.png";
+import tracePreview from "@/public/images/inspect trace.png";
 import { ArrowRight, CheckCircle2, Clock, Database, FileText, FolderGit2, Layers3, Server, Smartphone, Sparkles, Wrench } from "lucide-react";
 import { JudgeDemo } from "@/components/judge-demo";
 import { Wordmark } from "@/components/public-controls";
@@ -75,7 +78,7 @@ export default function JudgesPage() {
             <span className="step-time-chip"><Clock size={12} aria-hidden="true"/>~5s</span>
           </div>
           <div className="step-thumb">
-            <Image src="/images/Digital-Twin.png" width={1868} height={980} sizes="(max-width: 900px) 100vw, 480px" alt="Live Demo Building Digital Twin floorplan"/>
+            <Image src={twinPreview} width={1554} height={981} sizes="(max-width: 900px) 100vw, 480px" alt="Live Demo Building Digital Twin floorplan"/>
           </div>
           <h2>Enter the demo building</h2>
           <p>Opens the shared Demo Building as a Facility Manager, with the live floorplan ready to explore.</p>
@@ -87,7 +90,7 @@ export default function JudgesPage() {
             <span className="step-time-chip"><Clock size={12} aria-hidden="true"/>~15s</span>
           </div>
           <div className="step-thumb">
-            <Image src="/images/Report a sample fault.png" width={367} height={633} sizes="(max-width: 900px) 100vw, 367px" alt="Report Incident form with sample fault options"/>
+            <Image src={reportPreview} width={1281} height={2260} sizes="(max-width: 900px) 100vw, 367px" alt="Report Incident form with sample fault options"/>
           </div>
           <h2>Report a sample fault</h2>
           <p>Open Report Incident, pick a sample fault, confirm the zone and submit.</p>
@@ -99,7 +102,7 @@ export default function JudgesPage() {
             <span className="step-time-chip"><Clock size={12} aria-hidden="true"/>~10s</span>
           </div>
           <div className="step-thumb">
-            <Image src="/images/inspect trace.png" width={766} height={747} sizes="(max-width: 900px) 100vw, 480px" alt="Work order drawer showing visual evidence, acoustic signature, and AI diagnosis"/>
+            <Image src={tracePreview} width={766} height={747} sizes="(max-width: 900px) 100vw, 480px" alt="Work order drawer showing visual evidence, acoustic signature, and AI diagnosis"/>
           </div>
           <h2>Inspect the trace</h2>
           <p>Check the latest incident’s cited procedure and dispatch outcome in Agent &amp; MCP Trace.</p>

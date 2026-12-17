@@ -2,7 +2,7 @@
 
 import * as Dialog from "@radix-ui/react-dialog";
 import { SelectField } from "./ui/select-field";
-import { takeDemoOrigin } from "./public-controls";
+import { BrandMark, takeDemoOrigin } from "./public-controls";
 
 import { Activity, Building2, Camera, CheckCircle2, ClipboardList, MapPinned, Menu, Settings, ShieldCheck, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -29,6 +29,8 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
   emailVerified?: boolean; initialView?: "intake" | "trace" | "reports"; settings?:boolean;
 }) {
   const [role, setRole] = useState(initialRole);
+  const [updatedName, setUpdatedName] = useState<string>();
+  const displayName = updatedName ?? userName;
   const [trade,setTrade]=useState(initialTrade);
   const router = useRouter();
   const [setupBusy,setSetupBusy] = useState(false);
@@ -102,7 +104,7 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
   const intake = (reporter && !reports && !settings) || (role === "manager" && view === "intake");
   const accountControls = <>
       {role && <div className="site-label"><span className="site-icon"><MapPinned size={17}/></span><span>{facilityName}<small>Facility workspace</small></span></div>}
-      {signedIn && <div className="account-profile"><strong>{userName}</strong><small>{role === "technician" && accountTrade ? technicianTitles[accountTrade] : roleLabels[role]}</small></div>}
+      {signedIn && <div className="account-profile"><strong>{displayName}</strong><small>{role === "technician" && accountTrade ? technicianTitles[accountTrade] : roleLabels[role]}</small></div>}
       {available.length > 0 && <label className="role-switch"><ShieldCheck size={17}/> Demo role
         <SelectField label="Demo role" disabled={pending !== null} value={role==="technician" && trade ? role+":"+trade : role} onValueChange={(value) => void switchRole(value)}>
           {!role && <option value="" disabled>Choose a role</option>}
@@ -131,9 +133,9 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
       <div className="workspace-brand-bar">
         {!signedIn && role
           ? <button type="button" className="brand brand-exit" onClick={() => void signOut()} disabled={pending !== null} aria-label="SiteTwin — exit demo">
-              <div className="brand-symbol"><Building2 size={23}/></div><span>SiteTwin<small>Facility operations</small></span>
+              <BrandMark size={42}/><span>SiteTwin<small>Facility operations</small></span>
             </button>
-          : <div className="brand"><div className="brand-symbol"><Building2 size={23}/></div><span>SiteTwin<small>Facility operations</small></span></div>}
+          : <div className="brand"><BrandMark size={42}/><span>SiteTwin<small>Facility operations</small></span></div>}
         <Dialog.Root open={menuOpen} onOpenChange={setMenuOpen}>
           <Dialog.Trigger className="workspace-menu-trigger"><Menu size={18}/>Menu</Dialog.Trigger>
           <Dialog.Portal>
@@ -162,7 +164,7 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
         {role && <div className="breadcrumb">{facilityName} <span>/</span> {settings ? "Account settings" : view === "setup" ? "Facility Setup" : twin ? "Digital Twin" : intake ? "Report Incident" : reports ? "My Reports" : "My Assigned Jobs"}</div>}
         <h1>{settings ? "Account settings" : view === "setup" ? "Facility Setup" : twin ? "Digital Twin" : intake ? "Report an Incident" : reports ? "My Reports" : role === "technician" ? "My Assigned Jobs" : "SiteTwin Workspace"}</h1>
         <p>{settings ? "Review your profile and manage your account security." : view === "setup" ? "Configure your locations and shared maintenance team." : twin ? "Monitor facility conditions and act on live incidents." : intake ? "Capture evidence and tag the location to begin triage." : reports ? "Track the incidents you submitted." :
-          role === "technician" ? (signedIn ? [userName,accountTrade?.replaceAll("_"," ")].filter(Boolean).join(" · ") : trade ? "Demo "+trade+" Technician · "+trade : "Review your assigned jobs.") : "Sign in to access your facility."}</p>
+          role === "technician" ? (signedIn ? [displayName,accountTrade?.replaceAll("_"," ")].filter(Boolean).join(" · ") : trade ? "Demo "+trade+" Technician · "+trade : "Review your assigned jobs.") : "Sign in to access your facility."}</p>
       </div>
       {view==="setup" && signedIn && role==="manager" && <Button variant="outline" disabled={setupBusy} onClick={()=>navigate("twin")}><MapPinned size={17}/>View Digital Twin</Button>}
       {(twin || reports) && <Button variant="outline" onClick={() => {
@@ -171,12 +173,12 @@ export function Workspace({initialRole, available, trades=[], initialTrade, acco
       }}><Camera size={17}/>Report incident</Button>}
       </header>
       {!signedIn && role && <aside className="demo-notice">
-        <p>Demo activity and jobs are shared across visitors. My Reports shows what you submitted in this browser tab until you sign out.</p>
+        <p>Demo activity and jobs are shared across visitors.{reporter && " My Reports shows what you submitted in this browser tab until you sign out."}</p>
         {intake && sampleState.visible && <SampleFaultRow disabled={sampleState.disabled} onSelect={(slug) => intakeRef.current?.loadSample(slug)}/>}
       </aside>}
       {error && !menuOpen && <p role="alert" className="error">{error}</p>}
       <div className="workspace-content" ref={content}>
-        {settings && signedIn && <AccountSettings manager={role==="manager"} onTransferred={()=>{router.replace("/login?transferred=1");router.refresh();}} name={userName} email={userEmail} role={role === "technician" && accountTrade ? technicianTitles[accountTrade] ?? roleLabels[role] : roleLabels[role]} facility={facilityName} onDeleted={()=>{router.replace("/");router.refresh();}}/>}
+        {settings && signedIn && <AccountSettings manager={role==="manager"} onTransferred={()=>{router.replace("/login?transferred=1");router.refresh();}} name={displayName} onNameChanged={setUpdatedName} email={userEmail} role={role === "technician" && accountTrade ? technicianTitles[accountTrade] ?? roleLabels[role] : roleLabels[role]} facility={facilityName} onDeleted={()=>{router.replace("/");router.refresh();}}/>}
         {twin && <Twin target={target} openLatestTrace={view === "trace"} onSetup={()=>navigate("setup")} facilityName={facilityName} demo={!signedIn}/>}
         {view === "setup" && showVerification && <p className="verification-banner" role="status">
           <CheckCircle2 size={19} aria-hidden="true"/>Email verified! Add your first building zone below to activate your Digital Twin.

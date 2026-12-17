@@ -15,7 +15,7 @@ async function proxy(request: Request, context: {params: Promise<{path: string[]
   // FastAPI validates the account token and enforces the account's role and tenant.
   const allowedPath = path === "auth/change-password" ? Boolean(token) && request.method === "POST" : role ? allowed(role, request.method, path)
     : roles.some((candidate) => allowed(candidate, request.method, path));
-  if ((!token && (path.startsWith("facility/") || request.method === "DELETE")) ||
+  if ((!token && (path.startsWith("facility/") || path === "auth/me" || request.method === "DELETE")) ||
       !allowedPath || (request.method !== "GET" && !sameOrigin(request))) {
     return Response.json({detail: "Action unavailable for this role"}, {status: 403});
   }
@@ -63,4 +63,4 @@ async function proxy(request: Request, context: {params: Promise<{path: string[]
   }
 }
 
-export { proxy as DELETE, proxy as GET, proxy as POST };
+export { proxy as DELETE, proxy as GET, proxy as PATCH, proxy as POST };

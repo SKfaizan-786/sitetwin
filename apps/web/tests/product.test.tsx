@@ -34,6 +34,7 @@ function enter(label:string,value:string) {fireEvent.change(screen.getByLabelTex
 it("updates the mobile tabs after switching demo roles in Menu", async () => {
   render(<Workspace initialRole="resident" available={["resident", "technician"]}/>);
   expect(screen.getByText(/Demo activity and jobs are shared across visitors/)).toBeTruthy();
+  expect(screen.getByText(/My Reports shows what you submitted/)).toBeTruthy();
   const nav = within(screen.getByRole("navigation", {name: "Workspace navigation"}));
   expect(nav.getAllByRole("button").map(button => button.getAttribute("aria-label"))).toEqual(["Report Incident", "My Reports"]);
   fireEvent.click(screen.getByRole("button", {name: "Menu"}));
@@ -41,9 +42,12 @@ it("updates the mobile tabs after switching demo roles in Menu", async () => {
   expect(menu.getByRole("button", {name: "Mobile app"})).toBeTruthy();
   expect(menu.getByRole("button", {name: "Sign out"})).toBeTruthy();
   expect(menu.queryByRole("button", {name: "Account settings"})).toBeNull();
+  expect(screen.queryByRole("button", {name: "Edit name"})).toBeNull();
   fireEvent.keyDown(menu.getByRole("combobox", {name: "Demo role"}), {key: "Enter"});
   fireEvent.click(screen.getByRole("option", {name: "Technician"}));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(screen.getByText("Demo activity and jobs are shared across visitors.")).toBeTruthy();
+  expect(screen.queryByText(/My Reports shows what you submitted/)).toBeNull();
   expect(nav.getAllByRole("button").map(button => button.getAttribute("aria-label"))).toEqual(["My Assigned Jobs"]);
   expect(nav.getByRole("button", {name: "My Assigned Jobs"}).getAttribute("aria-current")).toBe("page");
 });
@@ -586,6 +590,53 @@ it("changes the password on the settings page",async()=>{
   expect((screen.getByLabelText("Current password") as HTMLInputElement).value).toBe("");
 });
 
+it("validates, cancels, and saves an inline display name change",async()=>{
+  render(<Workspace initialRole="technician" settings available={[]} signedIn userName="Original Name"/>);
+  const profile = within(screen.getByRole("heading",{name:"Profile"}).closest("section")!);
+  const editName=profile.getByRole("button",{name:"Edit name"});
+  expect(editName.getAttribute("title")).toBe("Edit name");
+  fireEvent.click(editName);
+  expect((profile.getByLabelText("Display name") as HTMLInputElement).value).toBe("Original Name");
+  for (const value of [" a ", "x".repeat(81)]) {
+    enter("Display name",value);
+    fireEvent.click(profile.getByRole("button",{name:"Save"}));
+    expect(profile.getByRole("alert").textContent).toContain("2 and 80");
+  }
+  expect(fetcher).not.toHaveBeenCalledWith("/api/backend/auth/me",expect.anything());
+  fireEvent.keyDown(profile.getByLabelText("Display name"),{key:"Escape"});
+  expect(profile.queryByLabelText("Display name")).toBeNull();
+  expect(document.activeElement).toBe(profile.getByRole("button",{name:"Edit name"}));
+  expect(profile.getByText("Original Name")).toBeTruthy();
+
+  fireEvent.click(profile.getByRole("button",{name:"Edit name"}));
+  enter("Display name","  Updated Name  ");
+  fetcher.mockRejectedValueOnce(new Error("Network unavailable"));
+  fireEvent.click(profile.getByRole("button",{name:"Save"}));
+  const failure=await profile.findByRole("alert");
+  expect(failure.textContent).toBe("Network unavailable");
+
+  vi.useFakeTimers();
+  try {
+    act(()=>vi.advanceTimersByTime(3000));
+    expect(profile.getByRole("alert")).toBe(failure);
+    enter("Display name"," Updated Name ");
+    expect(profile.queryByRole("alert")).toBeNull();
+    fetcher.mockResolvedValueOnce(Response.json({name:"Updated Name"}));
+    await act(async()=>fireEvent.submit(profile.getByLabelText("Display name").closest("form")!));
+    expect(profile.queryByRole("status")).toBeNull();
+    expect(screen.getByText("Display name updated").getAttribute("role")).toBe("status");
+    expect(profile.getByText("Updated Name")).toBeTruthy();
+    expect(profile.queryByLabelText("Display name")).toBeNull();
+    expect(fetcher).toHaveBeenCalledWith("/api/backend/auth/me",expect.objectContaining({
+      method:"PATCH",body:JSON.stringify({name:"Updated Name"}),
+    }));
+    act(()=>vi.advanceTimersByTime(2999));
+    expect(screen.queryByText("Display name updated")).toBeTruthy();
+    act(()=>vi.advanceTimersByTime(1));
+    expect(screen.queryByText("Display name updated")).toBeNull();
+  } finally {vi.useRealTimers();}
+});
+
 it("confirms zone deletion, explains history conflicts and refreshes the list",async()=>{
   const row={...zoneSeeds[0],label:"Fixture room"};
   fetcher.mockResolvedValueOnce(Response.json([row]))
@@ -640,11 +691,17 @@ it.each(["resident","guard"] as const)("requires a password before deleting a %s
 
 it("confirms a management transfer with the selected member and a password",async()=>{
   const member={id:"member-1",role:"guard",name:"Example",email:"guard@example.org"};
-  fetcher.mockResolvedValueOnce(Response.json({residents_and_guards:[member]}))
+  let respond!: (response:Response)=>void;
+  fetcher.mockImplementationOnce(()=>new Promise(resolve=>{respond=resolve;}))
     .mockResolvedValueOnce(Response.json({detail:"Current password is incorrect"},{status:400}))
     .mockResolvedValueOnce(new Response(null,{status:204}));
   render(<Workspace initialRole="manager" settings available={[]} signedIn/>);
   fireEvent.click(screen.getByText("Choose successor"));
+  const dialog=screen.getByRole("dialog",{name:"Transfer management"});
+  fireEvent.keyDown(dialog,{key:"Escape"});
+  expect(within(dialog).getByRole<HTMLButtonElement>("button",{name:"Cancel"}).disabled).toBe(true);
+  expect(screen.getByRole("dialog",{name:"Transfer management"})).toBe(dialog);
+  respond(Response.json({residents_and_guards:[member]}));
   await screen.findByRole("combobox",{name:"New facility manager"});
   choose("New facility manager","Example · guard · guard@example.org");
   expect(screen.getByText("Make Example the manager? Your account will become a resident account.")).toBeTruthy();
@@ -661,6 +718,37 @@ it("confirms a management transfer with the selected member and a password",asyn
   expect(fetcher).toHaveBeenLastCalledWith("/api/backend/facility/transfer-management",expect.objectContaining({
     method:"POST",body:JSON.stringify({successor_id:member.id,current_password:"fixture password"})
   }));
+});
+
+it("clears the deletion dialog on Escape and locks it while submitting",async()=>{
+  render(<Workspace initialRole="resident" settings available={[]} signedIn/>);
+  const trigger=screen.getByRole("button",{name:"Delete account"});
+  fireEvent.click(trigger);
+  const field="Current password to delete account";
+  let dialog=screen.getByRole("dialog",{name:"Delete account"});
+  enter(field,"fixture password");
+  fireEvent.keyDown(within(dialog).getByLabelText(field),{key:"Escape"});
+  await waitFor(()=>expect(document.activeElement).toBe(trigger));
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  fireEvent.click(trigger);
+  dialog=screen.getByRole("dialog",{name:"Delete account"});
+  const input=within(dialog).getByLabelText<HTMLInputElement>(field);
+  expect(input.value).toBe("");
+  enter(field,"fixture password");
+  let respond!: (response:Response)=>void;
+  fetcher.mockImplementationOnce(()=>new Promise(resolve=>{respond=resolve;}));
+  const form=input.closest("form")!;
+  fireEvent.submit(form);
+  fireEvent.submit(form);
+  fireEvent.keyDown(input,{key:"Escape"});
+  expect(within(dialog).getByRole<HTMLButtonElement>("button",{name:"Cancel"}).disabled).toBe(true);
+  expect(fetcher.mock.calls.filter(([path])=>path==="/api/backend/auth/me")).toHaveLength(1);
+  respond(Response.json({detail:"Current password is incorrect"},{status:400}));
+  expect((await within(dialog).findByRole("alert")).textContent).toBe("Current password is incorrect");
+  fireEvent.click(within(dialog).getByRole("button",{name:"Cancel"}));
+  await waitFor(()=>expect(document.activeElement).toBe(trigger));
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 it.each(["resident","guard","technician"] as const)("hides management transfer for %s",role=>{

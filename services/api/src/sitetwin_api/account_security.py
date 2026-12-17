@@ -8,6 +8,7 @@ from fastapi import HTTPException
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import SQLAlchemyError
 
+from sitetwin_api.email_templates import branded_email
 from sitetwin_api.notifications import EmailNotifier
 from sitetwin_api.repository import Repository, utc
 from sitetwin_facility_db.models import PendingSignup, User
@@ -55,13 +56,18 @@ class AccountSecurity:
             logger.warning("Account recovery could not save a reset request")
             return
         link = f"{self.notifier.workspace_url.rstrip('/')}/reset-password?token={token}"
+        subject = "Reset your SiteTwin password"
+        expiry = "Use this link within 15 minutes to reset your password"
+        ignore = "If you did not request a password reset, you can ignore this email."
         await self.notifier.send(
             email,
-            "Reset your SiteTwin password",
-            f"Use this link within 15 minutes to reset your password:\n{link}\n\n"
-            "If you did not request a password reset, you can ignore this email.",
+            subject,
+            f"{expiry}:\n{link}\n\n{ignore}",
             f"password-reset/{uuid4()}",
             sensitive=True,
+            html_body=branded_email(
+                subject, f"{expiry}.\n\n{ignore}", link, "Reset password"
+            ),
         )
 
     async def start_signup(
@@ -137,12 +143,19 @@ class AccountSecurity:
         await self.send_otp(signup, code)
 
     async def send_otp(self, signup: PendingSignup, code: str) -> None:
+        subject = "Verify your SiteTwin email"
         await self.notifier.send(
             signup.email,
-            "Verify your SiteTwin email",
+            subject,
             f"Your SiteTwin verification code is {code}. Use it within 10 minutes.",
             f"signup-otp/{signup.id}/{signup.sends}",
             sensitive=True,
+            html_body=branded_email(
+                subject,
+                "Enter this code on the signup page within 10 minutes.",
+                self.notifier.workspace_url,
+                rows=(("Verification code", code),),
+            ),
         )
 
     def otp_digest(self, signup_id: UUID, code: str) -> str:

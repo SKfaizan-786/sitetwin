@@ -610,6 +610,15 @@ async def test_resend_notifications_follow_committed_assignment_and_escalation(
     link = urlparse(assignment["text"].splitlines()[-1])
     assert (link.scheme, link.netloc, link.path) == ("https", "app.example.com", "/")
     assert not (link.params or link.query or link.fragment)
+    if mode != "dry_run":
+        assert "Work Order ID" in assignment["html"]
+        assert "SOP-ELEC-01" in assignment["html"]
+        assert "#FDE8E7" in assignment["html"]
+        assert "Open My Assigned Jobs" in assignment["html"]
+        for email in messages:
+            if email["subject"].startswith("P1 SLA escalation:"):
+                assert "Open Digital Twin" in email["html"]
+                assert "acknowledgement deadline passed" in email["text"]
     managers = [
         email["to"][0]
         for email in messages
@@ -646,7 +655,8 @@ async def test_report_notifications_go_to_facility_managers(
     client, model, sessions, _, settings = live
     east, facility = await signup(client, "east")
     await signup(client, "west")
-    await add_zone(client, east, "East pump motor")
+    zone_label = 'East pump motor <tag> & "fixture"'
+    await add_zone(client, east, zone_label)
     async with sessions.begin() as session:
         password_hash = await session.scalar(
             select(User.password_hash).where(User.email == "manager-east@example.com")
@@ -687,9 +697,24 @@ async def test_report_notifications_go_to_facility_managers(
     repo = Repository(
         db, PhotoStore(settings.upload_dir, settings.photo_retention_seconds)
     )
-    notifier = EmailNotifier(settings.model_copy(update={"email_provider": "dry_run"}))
+    messages = []
+
+    def resend(request):
+        messages.append(json.loads(request.content))
+        return httpx.Response(200)
+
+    notifier = EmailNotifier(
+        type(settings).model_validate(
+            settings.model_dump()
+            | {
+                "email_provider": "resend",
+                "resend_api_key": "synthetic-resend-key",
+                "resend_from_email": "notify@example.com",
+            }
+        ),
+        transport=httpx.MockTransport(resend),
+    )
     await notifier.drain(repo)
-    messages = list(notifier.dry_run)
     if role == "manager":
         assert messages == []
         return
@@ -702,7 +727,11 @@ async def test_report_notifications_go_to_facility_managers(
     }
     for email in messages:
         assert code in email["subject"]
-        assert "East pump motor" in email["text"]
+        assert zone_label in email["text"]
+        assert zone_label not in email["html"]
+        assert "East pump motor &lt;tag&gt; &amp; &quot;fixture&quot;" in email["html"]
+        assert f'href="{email["text"].splitlines()[-1]}"' in email["html"]
+        assert code in email["html"]
         assert f"Status: {status.replace('_', ' ')}" in email["text"]
         assert f"Severity: {'P1' if mode == 'P1' else 'Pending'}" in email["text"]
         assert email["text"].endswith("/workspace")
@@ -718,11 +747,11 @@ async def test_report_notifications_go_to_facility_managers(
         )
         assert rerun.json()["status"] == "open", rerun.text
     await notifier.drain(repo)
-    assert list(notifier.dry_run) == messages
+    assert len(messages) == 2
     events = (await client.get(traces_path, headers=east)).json()
     assert [
         event["details"] for event in events if event["event"] == "notification.email"
-    ] == [{"kind": "incident_reported", "outcomes": {"dry_run": 2}}]
+    ] == [{"kind": "incident_reported", "outcomes": {"accepted": 2}}]
     assert "@example.com" not in json.dumps(events)
     assert "Private fixture reporter note" not in json.dumps(events)
 
@@ -1035,6 +1064,63 @@ async def test_joined_reporter_sees_only_own_location_choices(live, role):
     assert locations.status_code == 200
     assert locations.json() == [ZONE | {"id": zone["id"], "label": "East pump"}]
     assert (await client.get(ZONES, headers=headers)).status_code == 403
+
+
+async def test_edit_display_name_requires_an_account_and_valid_name(live):
+    client, _, _, _, settings = live
+    headers, _ = await signup(client, "edit-profile")
+    path = f"{AUTH}/me"
+    body = {"name": "Updated Manager"}
+    preflight = await client.options(
+        path,
+        headers={
+            "Origin": settings.web_origins[0],
+            "Access-Control-Request-Method": "PATCH",
+            "Access-Control-Request-Headers": "Authorization, Content-Type",
+        },
+    )
+    assert preflight.status_code == 200
+    assert preflight.headers["access-control-allow-origin"] == settings.web_origins[0]
+    assert (await client.patch(path, json=body)).status_code == 401
+    assert (
+        await client.patch(path, headers=auth("manager"), json=body)
+    ).status_code == 403
+    for invalid in ("   ", " a ", "x" * 81, "Two\nLines", None):
+        reply = await client.patch(path, headers=headers, json={"name": invalid})
+        assert reply.status_code == 422, reply.text
+    assert (await client.get(path, headers=headers)).json()[
+        "name"
+    ] == "Synthetic Manager"
+
+    reply = await client.patch(
+        path, headers=headers, json={"name": "  Updated Manager  "}
+    )
+    assert reply.status_code == 200, reply.text
+    assert reply.headers["cache-control"] == "no-store"
+    assert reply.json()["name"] == "Updated Manager"
+    assert (await client.get(path, headers=headers)).json() == reply.json()
+
+
+async def test_edited_technician_name_updates_roster_and_assigned_work(live, photo):
+    client, _, _, _, _ = live
+    manager, _ = await signup(client, "edit-technician")
+    await add_zone(client, manager, "Pump motor")
+    technician, roster_entry = await add_tech(client, manager, "edit-technician")
+    data = fields() | ZONE
+    report = await client.post(REPORTS, headers=manager, json=json_report(data, photo))
+    assert report.json()["status"] == "assigned", report.text
+
+    reply = await client.patch(
+        f"{AUTH}/me", headers=technician, json={"name": "New Technician"}
+    )
+    assert reply.status_code == 200, reply.text
+    assert reply.json()["technician_id"] == roster_entry["id"]
+    assert reply.json()["name"] == "New Technician"
+    assert reply.json()["trade"] == roster_entry["trade"]
+    roster = await client.get(f"{FACILITY}/technicians", headers=manager)
+    assert roster.json() == [roster_entry | {"display_name": "New Technician"}]
+    order = await client.get(f"{ORDERS}/{data['incident_id']}/detail", headers=manager)
+    assert order.json()["technician"]["name"] == "New Technician"
 
 
 async def test_change_password_for_quick_add_account(live):

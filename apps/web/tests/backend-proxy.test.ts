@@ -1,6 +1,6 @@
 import type { IncomingMessage } from "node:http";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { GET, POST } from "@/app/api/backend/[...path]/route";
+import { GET, PATCH, POST } from "@/app/api/backend/[...path]/route";
 import { POST as signIn } from "@/app/api/session/route";
 import { sanitizeClientAddress } from "@/lib/client-address.mjs";
 
@@ -34,6 +34,23 @@ async function submit(headers: HeadersInit) {
     method: "POST", headers, body: "{}",
   }), {params: Promise.resolve({path: ["reports"]})});
 }
+
+it("allows profile changes only with a real account session", async () => {
+  const updateName = () => PATCH(new Request("http://web.test/api/backend/auth/me", {
+    method: "PATCH", headers: {"Content-Type": "application/json"}, body: '{"name":"New Name"}',
+  }), {params: Promise.resolve({path: ["auth", "me"]})});
+
+  expect((await updateName()).status).toBe(403);
+  expect(upstream).not.toHaveBeenCalled();
+
+  accountToken.mockResolvedValue("synthetic-account-token");
+  expect((await updateName()).status).toBe(200);
+  const [url, init] = upstream.mock.calls[0];
+  expect(String(url)).toBe("http://api.test/api/v1/auth/me");
+  expect(init?.method).toBe("PATCH");
+  expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer synthetic-account-token");
+  expect(await new Response(init?.body).json()).toEqual({name:"New Name"});
+});
 
 it.each([
   [{"x-forwarded-for": "unknown, 2001:db8::a, 198.51.100.17"}, "2001:db8::a"],

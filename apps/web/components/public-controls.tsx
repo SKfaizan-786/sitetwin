@@ -3,15 +3,20 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type MouseEvent, type MouseEventHandler } from "react";
-import { Building2, type LucideIcon } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
+import Image from "next/image";
 import type { Role } from "@/lib/contracts";
 
 export function BadgeIcon({ icon: Icon }: { icon: LucideIcon }) {
   return <span className="badge-icon" aria-hidden="true"><Icon size={19} strokeWidth={1.5}/></span>;
 }
 
+export function BrandMark({size}: {size:number}) {
+  return <Image className="brand-mark" src="/sitetwin-logo.png" alt="" width={size} height={size}/>;
+}
+
 export function Wordmark({onClick}: {onClick?: MouseEventHandler<HTMLAnchorElement>}) {
-  return <Link className="wordmark" href="/" onClick={onClick}><BadgeIcon icon={Building2}/>SiteTwin</Link>;
+  return <Link className="wordmark" href="/" onClick={onClick}><BrandMark size={34}/>SiteTwin</Link>;
 }
 
 const DEMO_RETURN_KEY = "sitetwin_demo_return";

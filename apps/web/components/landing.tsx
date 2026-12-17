@@ -2,7 +2,10 @@
 
 import * as Dialog from "@radix-ui/react-dialog";
 import workOrderPreview from "@/public/images/landing-work-order.png";
+import workOrderEvidencePreview from "@/public/images/landing-work-order1.png";
 import phonePreview from "@/public/images/landing-phone-capture.png";
+import twinPreview from "@/public/images/Digital-Twin.png";
+import technicianPreview from "@/public/images/Technician.png";
 import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent } from "react";
@@ -39,8 +42,7 @@ const personas = [
     title: "Report a fault from your phone",
     body: "Capture a photo (plus an optional 3-second sound sample), pick the nearest zone, and submit the incident to your facility team.",
     src: phonePreview,
-    width: 1320,
-    height: 2868,
+    width: 1281, height: 2856,
     alt: "Resident phone report capture screen",
     cropClass: "persona-crop-phone",
   },
@@ -49,9 +51,8 @@ const personas = [
     icon: Building2,
     title: "Coordinate the response across floors",
     body: "Report incidents, review evidence, configure blocks and teams, and track response deadlines across floors.",
-    src: "/images/Digital-Twin.png",
-    width: 1868,
-    height: 980,
+    src: twinPreview,
+    width: 1554, height: 981,
     alt: "Live Digital Twin floorplan across facility floors",
     cropClass: "persona-crop-floorplan",
   },
@@ -60,9 +61,8 @@ const personas = [
     icon: Wrench,
     title: "Take an assigned repair into the field",
     body: "Open the work order, check the repair instructions and zone, and acknowledge the job.",
-    src: "/images/Technician.png",
-    width: 1000,
-    height: 726,
+    src: technicianPreview,
+    width: 1000, height: 726,
     alt: "Assigned terrace water tank job with the field repair brief and Acknowledge button",
     cropClass: "persona-crop-drawer",
   },
@@ -114,6 +114,48 @@ const phases = ["Floor 2 · Electrical fault detected", "Technician assigned", "
 const subscribeOrigin = () => () => {};
 const getOrigin = () => window.location.origin;
 const getServerOrigin = () => "";
+
+const workOrderSlides = [
+  {image: workOrderPreview, alt: "Manager’s work order beside the building floorplan"},
+  {image: workOrderEvidencePreview, alt: "Work order with the fault photo, acoustic signature, and diagnosis"},
+];
+
+function DesktopPreview() {
+  const [selection, setSelection] = useState({slide:0});
+  const {slide} = selection;
+  useEffect(() => {
+    const desktop = window.matchMedia?.("(width > 800px)");
+    if (!desktop) return;
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const showOriginalOnMobile = () => { if (!desktop.matches) setSelection({slide:0}); };
+    desktop.addEventListener("change", showOriginalOnMobile);
+    const timer = window.setInterval(() => {
+      if (desktop.matches && !reducedMotion.matches) {
+        setSelection(current => ({slide:(current.slide + 1) % workOrderSlides.length}));
+      }
+    }, 3000);
+    return () => {
+      desktop.removeEventListener("change", showOriginalOnMobile);
+      window.clearInterval(timer);
+    };
+  }, [selection]);
+
+  return <figure className="preview-desktop">
+    <div className="preview-frame">
+      <div className="preview-slides" data-slide={slide}>
+        {workOrderSlides.map(({image,alt}, index) =>
+          <Image key={alt} src={image} width={1554} height={981} sizes="(max-width: 800px) 100vw, 704px"
+            alt={alt} aria-hidden={slide !== index}/>)}
+      </div>
+      <div className="preview-dots" role="group" aria-label="Desktop work order previews">
+        {workOrderSlides.map(({alt}, index) =>
+          <button key={alt} type="button" aria-label={`Show desktop preview ${index + 1}`}
+            aria-pressed={slide === index} onClick={() => setSelection({slide:index})}/>)}
+      </div>
+    </div>
+    <figcaption>2. Checked work order and live floorplan</figcaption>
+  </figure>;
+}
 
 export function Landing({demoRole}: {demoRole?: Role}) {
   const demo = useDemoEntry(demoRole);
@@ -251,13 +293,10 @@ export function Landing({demoRole}: {demoRole?: Role}) {
     <section id="preview" className="product-preview" tabIndex={-1}><h2>See a fault become a work order</h2>
       <div className="preview-pair">
         <figure className="preview-phone">
-          <div className="preview-frame"><Image src={phonePreview} width={1320} height={2868} sizes="220px" alt="Resident report form on a phone"/></div>
+          <div className="preview-frame"><Image src={phonePreview} width={1281} height={2856} sizes="220px" alt="Resident report form on a phone"/></div>
           <figcaption>1. Resident captures photo and sound</figcaption>
         </figure>
-        <figure className="preview-desktop">
-          <div className="preview-frame"><Image src={workOrderPreview} width={1554} height={981} sizes="(max-width: 800px) 100vw, 704px" alt="Manager’s work order beside the building floorplan"/></div>
-          <figcaption>2. Checked work order and live floorplan</figcaption>
-        </figure>
+        <DesktopPreview/>
       </div>
     </section>
     <section id="domains" className="facility-use" tabIndex={-1}><div><h2>Four fault domains,<br/> one facility team</h2>

@@ -85,6 +85,18 @@ class ChangePasswordInput(CurrentPasswordInput):
     new_password: Password
 
 
+class UpdateProfileInput(AccountInput):
+    name: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True,
+            min_length=2,
+            max_length=80,
+            pattern=r"^[^\x00-\x1f\x7f]+$",
+        ),
+    ]
+
+
 class RegisterDetails(AccountInput):
     name: Label
     facility_name: Label
@@ -531,6 +543,43 @@ def account_routes(
             if profile.technician_id:
                 technician = await session.get(Technician, profile.technician_id)
                 if technician and technician.facility_id == facility.id:
+                    profile.trade = technician.trade
+        response.headers["Cache-Control"] = "no-store"
+        return profile
+
+    @router.patch("/auth/me", tags=["Auth"])
+    async def update_profile(
+        body: UpdateProfileInput, principal: Authenticated, response: Response
+    ) -> Profile:
+        if principal.user_id is None:
+            raise HTTPException(403, "A signed-in account is required")
+        async with repo.write() as session:
+            user = await session.scalar(
+                select(User)
+                .where(
+                    User.id == principal.user_id,
+                    User.facility_id == principal.facility_id,
+                )
+                .with_for_update()
+            )
+            if user is None:
+                raise HTTPException(401, "Authentication required")
+            facility = await session.get(Facility, user.facility_id)
+            if facility is None:
+                raise MissingRecord
+            user.name = body.name
+            profile = Profile.from_records(user_principal(user), facility, user)
+            if user.technician_id:
+                technician = await session.scalar(
+                    select(Technician)
+                    .where(
+                        Technician.id == user.technician_id,
+                        Technician.facility_id == user.facility_id,
+                    )
+                    .with_for_update()
+                )
+                if technician is not None:
+                    technician.display_name = user.name
                     profile.trade = technician.trade
         response.headers["Cache-Control"] = "no-store"
         return profile
