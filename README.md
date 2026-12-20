@@ -13,7 +13,10 @@
 > [Signed Android APK v1.0.1](https://github.com/SKfaizan-786/sitetwin/releases/download/v1.0.1/SiteTwin.apk) · [CODEX_EVIDENCE.md](CODEX_EVIDENCE.md) · [AGENTS.md](AGENTS.md)
 
 <p align="center">
-  <a href="https://youtu.be/lBnccTgyKSw"><img src="https://img.youtube.com/vi/lBnccTgyKSw/maxresdefault.jpg" width="680" alt="Watch the five-minute SiteTwin walkthrough on YouTube"></a>
+  <a href="https://youtu.be/lBnccTgyKSw">
+    <img src="docs/evidence/demo-video-thumbnail.png" width="680" alt="Watch the 5-minute SiteTwin walkthrough on YouTube">
+  </a><br>
+  <sub><a href="https://youtu.be/lBnccTgyKSw">▶ Watch the 5-minute SiteTwin walkthrough on YouTube (5:24)</a></sub>
 </p>
 
 | Digital Twin · [Inspect the MCP trace](apps/web/public/images/inspect%20trace.png) | Report Incident · Mobile |
