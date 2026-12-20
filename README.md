@@ -231,4 +231,5 @@ Keep credentials server-side. The first six rows belong in `apps/web/.env.local`
 ## License, credits & contact
 
 [MIT](LICENSE) · SK Faizanuddin · [@SKfaizan-786](https://github.com/SKfaizan-786)<br>
+[Brand & Logo Policy](TRADEMARKS.md)<br>
 Built for the **GeeksforGeeks × OpenAI Build with Codex Challenge**. Thanks to the Next.js, FastAPI, PydanticAI, FastMCP, PostgreSQL and pgvector communities.
