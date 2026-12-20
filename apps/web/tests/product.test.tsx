@@ -31,6 +31,8 @@ beforeEach(()=>{vi.clearAllMocks();fetcher.mockReset().mockImplementation(async 
 afterEach(()=>{cleanup();vi.unstubAllGlobals();});
 function enter(label:string,value:string) {fireEvent.change(screen.getByLabelText(label),{target:{value}});}
 
+const expectedApk = "https://github.com/SKfaizan-786/sitetwin/releases/download/v1.0.1/SiteTwin.apk";
+
 it("updates the mobile tabs after switching demo roles in Menu", async () => {
   render(<Workspace initialRole="resident" available={["resident", "technician"]}/>);
   expect(screen.getByText(/Demo activity and jobs are shared across visitors/)).toBeTruthy();
@@ -70,7 +72,7 @@ it.each([
   expect(expectedPath).toBeTruthy();
   expect(qr.querySelector("path:last-child")?.getAttribute("d")).toBe(expectedPath);
   expect(dialog.getByRole("link", {name: liveUrl}).getAttribute("href")).toBe(liveUrl);
-  expect(dialog.getByRole("link", {name: "Download Android APK (v1.0.0)"}).getAttribute("href")).toBe("https://github.com/SKfaizan-786/sitetwin/releases/download/v1.0.0/SiteTwin.apk");
+  expect(dialog.getByRole("link", {name: "Download Android APK (v1.0.1)"}).getAttribute("href")).toBe(expectedApk);
   expect(dialog.getByText("Android Chrome")).toBeTruthy();
   expect(dialog.getByText("iOS Safari")).toBeTruthy();
 
@@ -83,8 +85,34 @@ it.each([
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 });
 
-it("links both account routes and starts a manager demo in one click",async()=>{
+async function checkDemoVideo(name: string) {
+  const video = screen.getByRole("link", {name});
+  expect(video.getAttribute("href")).toBe("https://youtu.be/lBnccTgyKSw");
+  expect(video.hasAttribute("target")).toBe(false);
+  expect(document.querySelector("iframe")).toBeNull();
+  video.focus();
+  fireEvent.click(video);
+  const dialog = within(screen.getByRole("dialog", {name: "SiteTwin demo"}));
+  const player = dialog.getByTitle("SiteTwin 5-minute demo");
+  expect(player.getAttribute("allow")).toBe("autoplay; fullscreen; picture-in-picture");
+  expect(player.hasAttribute("allowfullscreen")).toBe(true);
+  expect(player.getAttribute("src")).toContain("playsinline=1");
+  expect(player.getAttribute("src")).toMatch(/^https:\/\/www\.youtube-nocookie\.com\/embed\/lBnccTgyKSw\?/);
+  const close = dialog.getByRole("button", {name: "Close demo"});
+  expect(document.activeElement).toBe(close);
+  fireEvent.keyDown(close, {key: "Escape"});
+  await waitFor(() => expect(document.activeElement).toBe(video));
+  expect(player.isConnected).toBe(false);
+  fireEvent.click(video);
+  fireEvent.click(screen.getByRole("button", {name: "Close demo"}));
+  await waitFor(() => expect(document.activeElement).toBe(video));
+  expect(document.querySelector("iframe")).toBeNull();
+}
+
+it("opens the hero video on demand and returns focus before starting the manager demo",async()=>{
   render(<Landing demoRole="manager"/>);
+  await checkDemoVideo("Watch 5-min demo");
+  expect(screen.getByRole("link", {name: "Download Android APK (v1.0.1)"}).getAttribute("href")).toBe(expectedApk);
   expect(screen.getByRole("link",{name:/Sign In/}).getAttribute("href")).toBe("/login");
   expect(screen.getByRole("link",{name:/Create Your Facility Account/}).getAttribute("href")).toBe("/register");
   const entries = screen.getAllByRole("button",{name:"Try the demo"});
@@ -448,6 +476,8 @@ it("plays the incident sequence, loops and replays on request",()=>{
 it("offers the judge quickstart, lifecycle, evidence and demo",async()=>{
   render(<JudgesPage/>);
   expect(screen.getByRole("heading",{name:"Judge Quickstart"})).toBeTruthy();
+  await checkDemoVideo("Watch 5-min Demo");
+  expect(screen.getByRole("link", {name: "Android APK (v1.0.1)"}).getAttribute("href")).toBe(expectedApk);
   expect(screen.getByText("08")).toBeTruthy();
   expect(screen.getByText("Automate")).toBeTruthy();
   expect(screen.getByText("Run CI, auto-deploy to AWS EC2, and schedule 15-min SLA sweeps.")).toBeTruthy();

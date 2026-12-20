@@ -3,10 +3,11 @@ import Link from "next/link";
 import twinPreview from "@/public/images/Digital-Twin.png";
 import reportPreview from "@/public/images/Report a sample fault.png";
 import tracePreview from "@/public/images/inspect trace.png";
-import { ArrowRight, CheckCircle2, Clock, Database, FileText, FolderGit2, Layers3, Server, Smartphone, Sparkles, Wrench } from "lucide-react";
+import { ArrowRight, CheckCircle2, CirclePlay, Clock, Database, FileText, FolderGit2, Layers3, Server, Smartphone, Sparkles, Wrench } from "lucide-react";
+import { DemoVideo } from "@/components/demo-video";
 import { JudgeDemo } from "@/components/judge-demo";
 import { Wordmark } from "@/components/public-controls";
-import { repo } from "@/lib/product-links";
+import { apkUrl, apkVersion, repo } from "@/lib/product-links";
 import { preferredDemoRole } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -70,7 +71,17 @@ export default function JudgesPage() {
 
     <section className="quickstart">
       <p className="eyebrow">For hackathon judges · about 30 seconds</p>
-      <h1>Judge Quickstart</h1>
+      <div className="quickstart-heading">
+        <h1>Judge Quickstart</h1>
+        <div className="button-row">
+          <DemoVideo className="button button-outline">
+            <CirclePlay size={17} aria-hidden="true"/>Watch 5-min Demo
+          </DemoVideo>
+          <a className="button button-ghost" href={apkUrl}>
+            <Smartphone size={16} aria-hidden="true"/>Android APK ({apkVersion})
+          </a>
+        </div>
+      </div>
       <ol className="judge-steps">
         <li>
           <div className="step-top">

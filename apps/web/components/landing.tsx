@@ -9,11 +9,12 @@ import technicianPreview from "@/public/images/Technician.png";
 import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent } from "react";
-import { ArrowRight, BookOpenCheck, Building2, Droplets, Fan, Layers3, Menu, Smartphone, Wrench, X, Zap } from "lucide-react";
+import { ArrowRight, BookOpenCheck, Building2, Droplets, Fan, Layers3, Menu, Play, Smartphone, Wrench, X, Zap } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import type { Role } from "@/lib/contracts";
 import { BadgeIcon, useDemoEntry, Wordmark } from "./public-controls";
-import { apkUrl, mobileAppUrl, repo } from "@/lib/product-links";
+import { apkUrl, apkVersion, mobileAppUrl, repo } from "@/lib/product-links";
+import { DemoVideo } from "./demo-video";
 import { MobileApp } from "./mobile-app";
 import { PendingLabel } from "./ui/button";
 
@@ -266,7 +267,11 @@ export function Landing({demoRole}: {demoRole?: Role}) {
     <section className="landing-hero"><div><h1>From field report<br className="hero-break"/> to <em>assigned repair.</em></h1>
       <p>For housing societies, apartment complexes, and campuses. Residents snap a photo of a fault. SiteTwin checks it against your building’s repair procedures and assigns the right technician.</p>
       <div className="button-row">{demoAction("hero")}
-        <Link className="button button-outline" href="/register">Create Your Facility Account</Link></div></div>
+        <Link className="button button-outline" href="/register">Create Your Facility Account</Link></div>
+      <DemoVideo className="hero-video">
+        <Play size={22} fill="currentColor" aria-hidden="true"/>Watch 5-min demo
+      </DemoVideo>
+    </div>
       <figure className="drawing-panel"><figcaption><BadgeIcon icon={Layers3}/> Live floorplan <small>Section view</small></figcaption>
         <div className="hero-plan"><BuildingDrawing incident={phase === 0}/><span className="drawing-label">DEMO BUILDING</span></div>
         <div className="simulation"><button className="replay-button" type="button" onClick={() => {
@@ -308,7 +313,7 @@ export function Landing({demoRole}: {demoRole?: Role}) {
         <p>Scan the QR code to open SiteTwin on mobile, or install the Android package directly.</p>
         <div className="button-row">
           <MobileApp className="button button-outline"/>
-          <a className="button button-primary" href={apkUrl}>Download Android APK (v1.0.0)</a>
+          <a className="button button-primary" href={apkUrl}>Download Android APK ({apkVersion})</a>
         </div>
       </div>
       <div className="mobile-app-qr">

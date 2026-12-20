@@ -1,6 +1,6 @@
 "use client";
 
-import { apkUrl, mobileAppUrl } from "@/lib/product-links";
+import { apkUrl, apkVersion, mobileAppUrl } from "@/lib/product-links";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Smartphone, X } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
@@ -25,7 +25,7 @@ export function MobileApp({ sidebar = false, className }: { sidebar?: boolean; c
         <QRCodeSVG value={origin} size={192} level="M" marginSize={4} shapeRendering="crispEdges"
           role="img" title="QR code for this SiteTwin site"/>
         <a className="mobile-app-url" href={origin}>{origin}</a>
-        <a className="button button-primary" href={apkUrl}>Download Android APK (v1.0.0)</a>
+        <a className="button button-primary" href={apkUrl}>Download Android APK ({apkVersion})</a>
         <ul className="mobile-app-instructions">
           <li><strong>Android Chrome</strong> · Menu → <b>Add to Home screen</b> (or Install app).</li>
           <li><strong>iOS Safari</strong> · Share → <b>Add to Home Screen</b>.</li>
